@@ -1,0 +1,21 @@
+# External repositories
+librime-lua-water/
+
+# Environment and secrets
+.env
+.env.*
+**/api_key*
+**/secret*
+
+# Credentials
+credentials*
+*.pem
+*.key
+
+# Claude
+CLAUDE.md
+AGENTS.md
+.claude/
+
+# OS files
+.DS_Store
