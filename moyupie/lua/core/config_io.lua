@@ -1,0 +1,227 @@
+-- ============================================================
+-- MoyuPie - Configuration I/O Module
+-- Atomic file operations with config/progress separation
+-- ============================================================
+
+local platform = require("moyupie.lua.core.platform")
+
+local M = {}
+
+-- File names
+local CONFIG_FILE = "config.txt"
+local PROGRESS_FILE = "progress.dat"
+
+--- Atomic file write using temp file + rename
+-- Ensures crash safety: either complete write or no change
+-- @param path string Target file path
+-- @param content string Content to write
+-- @return boolean Success status
+function M.atomic_write(path, content)
+    if not path then
+        return false
+    end
+
+    local tmp_path = path .. ".tmp"
+
+    -- Write to temp file
+    local f, err = io.open(tmp_path, "w")
+    if not f then
+        return false
+    end
+
+    local ok, write_err = pcall(function()
+        f:write(content)
+        f:flush()  -- Ensure data is flushed to disk
+    end)
+    f:close()
+
+    if not ok then
+        os.remove(tmp_path)
+        return false
+    end
+
+    -- Platform-specific atomic rename
+    if platform.IS_WINDOWS then
+        -- Windows: use backup mechanism for safety
+        local backup_path = path .. ".bak"
+        os.remove(backup_path)  -- Remove old backup if exists
+
+        -- Backup original file (if exists)
+        local orig_exists = io.open(path, "r")
+        if orig_exists then
+            orig_exists:close()
+            local backup_ok = os.rename(path, backup_path)
+            if not backup_ok then
+                os.remove(tmp_path)
+                return false
+            end
+        end
+
+        -- Rename temp to target
+        local rename_ok = os.rename(tmp_path, path)
+        if rename_ok then
+            os.remove(backup_path)  -- Clean up backup on success
+            return true
+        else
+            -- Restore backup on failure
+            if orig_exists then
+                os.rename(backup_path, path)
+            end
+            os.remove(tmp_path)
+            return false
+        end
+    else
+        -- Unix: atomic rename (overwrites target automatically)
+        local rename_ok = os.rename(tmp_path, path)
+        if not rename_ok then
+            os.remove(tmp_path)
+            return false
+        end
+        return true
+    end
+end
+
+--- Read configuration file
+-- Config file format (line-based):
+--   Line 1: initial offset (number)
+--   Line 2: content file path (string)
+--   Line 3: speed multiplier (number)
+-- @return table|nil Configuration table {offset, content_file, speed}
+function M.read_config()
+    local path = platform.get_config_path(CONFIG_FILE)
+    if not path then
+        return nil
+    end
+
+    local f = io.open(path, "r")
+    if not f then
+        return nil
+    end
+
+    local config = {}
+
+    -- Line 1: offset
+    local line = f:read("*l")
+    config.offset = tonumber(line) or 0
+
+    -- Line 2: content file path
+    line = f:read("*l")
+    config.content_file = line or ""
+
+    -- Line 3: speed
+    line = f:read("*l")
+    config.speed = tonumber(line) or 1
+
+    f:close()
+    return config
+end
+
+--- Write configuration file
+-- @param config table Configuration {offset, content_file, speed}
+-- @return boolean Success status
+function M.write_config(config)
+    local path = platform.get_config_path(CONFIG_FILE)
+    if not path then
+        return false
+    end
+
+    -- Ensure directory exists
+    platform.ensure_dir(platform.get_moyupie_dir())
+
+    local content = string.format("%d\n%s\n%s\n",
+        config.offset or 0,
+        config.content_file or "",
+        config.speed or 1
+    )
+
+    return M.atomic_write(path, content)
+end
+
+--- Read progress file
+-- Progress file format (key=value):
+--   offset=12345
+--   utf8_offset=6789
+--   last_update=2025-12-03T10:30:00
+-- @return table|nil Progress table {offset, utf8_offset, last_update}
+function M.read_progress()
+    local path = platform.get_config_path(PROGRESS_FILE)
+    if not path then
+        return nil
+    end
+
+    local f = io.open(path, "r")
+    if not f then
+        return nil
+    end
+
+    local progress = {}
+    for line in f:lines() do
+        -- Skip empty lines
+        if not line:match("^%s*$") then
+            local key, value = line:match("^([%w_]+)=(.+)$")
+            if key and value then
+                if key == "offset" or key == "utf8_offset" then
+                    progress[key] = tonumber(value) or 0
+                else
+                    progress[key] = value
+                end
+            end
+        end
+    end
+    f:close()
+
+    return progress
+end
+
+--- Write progress file using atomic write
+-- @param offset number Byte offset
+-- @param utf8_offset number UTF-8 character offset
+-- @return boolean Success status
+function M.write_progress(offset, utf8_offset)
+    local path = platform.get_config_path(PROGRESS_FILE)
+    if not path then
+        return false
+    end
+
+    -- Ensure directory exists
+    platform.ensure_dir(platform.get_moyupie_dir())
+
+    local content = string.format(
+        "offset=%d\nutf8_offset=%d\nlast_update=%s\n",
+        offset or 0,
+        utf8_offset or 0,
+        os.date("%Y-%m-%dT%H:%M:%S")
+    )
+
+    return M.atomic_write(path, content)
+end
+
+--- Get effective offset (progress takes precedence over config)
+-- @return number, number byte_offset, utf8_offset
+function M.get_effective_offset()
+    local progress = M.read_progress()
+    if progress and progress.offset then
+        return progress.offset, progress.utf8_offset or 0
+    end
+
+    local config = M.read_config()
+    if config and config.offset then
+        return config.offset, 0
+    end
+
+    return 0, 0
+end
+
+--- Get configuration path for external use
+-- @return string|nil Config file path
+function M.get_config_file_path()
+    return platform.get_config_path(CONFIG_FILE)
+end
+
+--- Get progress path for external use
+-- @return string|nil Progress file path
+function M.get_progress_file_path()
+    return platform.get_config_path(PROGRESS_FILE)
+end
+
+return M
