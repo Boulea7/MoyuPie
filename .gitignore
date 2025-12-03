@@ -1,5 +1,9 @@
-# External repositories
+# External repositories (reference only, not tracked)
 librime-lua-water/
+librime/
+weasel/
+squirrel/
+rime-luna-pinyin/
 
 # Environment and secrets
 .env
@@ -12,10 +16,16 @@ credentials*
 *.pem
 *.key
 
-# Claude
+# Claude Code / AI Context
 CLAUDE.md
 AGENTS.md
 .claude/
+
+# AI-specific documentation (keep docs/README.md only)
+docs/core/
+docs/dev/
+docs/archive/
+docs/guides/USER_GUIDE.md
 
 # OS files
 .DS_Store
