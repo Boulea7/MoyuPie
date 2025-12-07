@@ -1,57 +1,29 @@
 -- ============================================================
--- MoyuPie - RIME Filter Entry Module
--- Integrates text buffer, config I/O, and RIME Filter API
+-- MoyuPie - RIME Filter & Processor Entry Module (v1.1.0)
+-- Integrates dual-source camouflage, backspace reread, mode switch
 -- ============================================================
 
 local platform = require("moyupie.lua.core.platform")
 local config_io = require("moyupie.lua.core.config_io")
-local text_buffer = require("moyupie.lua.core.text_buffer")
 local logger = require("moyupie.lua.utils.logger")
+local camouflage = require("moyupie.lua.features.camouflage")
+local backspace = require("moyupie.lua.features.backspace")
+local mode_switcher = require("moyupie.lua.features.mode_switcher")
 
 local M = {}
 
--- Query cache for performance optimization
+-- Query cache for performance optimization (with size limit to prevent memory leak)
 local query_cache = {}
+local cache_keys_order = {}  -- Track insertion order for LRU eviction
+local MAX_CACHE_SIZE = 50    -- Maximum cached entries
 
---- Resolve content file path (handle relative paths)
--- Security: rejects path traversal attempts and paths outside RIME directory
--- @param content_file string Path from config (may be relative)
--- @return string|nil Full path to content file, or nil if unsafe
-local function resolve_content_path(content_file)
-    if not content_file or content_file == "" then
-        return nil
-    end
+-- Global dual source manager instance
+local dual_source_mgr = nil
 
-    -- Security: reject path traversal attempts
-    if content_file:find("%.%.") then
-        logger.warning("Blocked unsafe path traversal: %s", content_file)
-        return nil
-    end
-
-    local rime_dir = platform.get_rime_user_dir()
-    if not rime_dir then
-        return nil
-    end
-
-    local full_path
-    -- Check if absolute path (Unix: starts with /, Windows: starts with drive letter)
-    if content_file:match("^[/\\]") or content_file:match("^%a:") then
-        full_path = content_file
-        -- Security: verify absolute path is within RIME directory
-        -- Normalize path separators for comparison
-        local normalized_path = full_path:gsub("\\", "/")
-        local normalized_rime = rime_dir:gsub("\\", "/")
-        if not normalized_path:find(normalized_rime, 1, true) then
-            logger.warning("Blocked path outside RIME directory: %s", content_file)
-            return nil
-        end
-    else
-        -- Relative path: prepend RIME user directory
-        full_path = rime_dir .. platform.PATH_SEP .. content_file
-    end
-
-    return full_path
-end
+-- RIME key event result constants
+local kRejected = 0
+local kAccepted = 1
+local kNoop = 2
 
 -- Environment state keys
 local ENV_KEYS = {
@@ -59,6 +31,10 @@ local ENV_KEYS = {
     COMMIT_NOTIFIER = "commit_notifier",
     INITIALIZED = "moyupie_initialized"
 }
+
+-- ============================================================
+-- Filter Functions
+-- ============================================================
 
 --- Initialize MoyuPie filter
 -- Called by RIME when the filter is loaded
@@ -70,37 +46,33 @@ function M.init(env)
         level = logger.LEVEL.DEBUG
     })
 
-    logger.info("MoyuPie initializing...")
+    logger.info("MoyuPie v1.1.0 initializing...")
 
     -- Read configuration
     local config = config_io.read_config()
     if not config then
         logger.warning("No configuration found, using defaults")
-        config = { offset = 0, content_file = "", speed = 1 }
+        config = {
+            offset = 0,
+            content_file = "",
+            speed = 1,
+            mode = "normal",
+            output_file = "",
+            output_offset = 0
+        }
     end
 
-    -- Get effective offset (progress takes precedence)
-    local byte_offset, utf8_offset = config_io.get_effective_offset()
+    -- Read progress
+    local progress = config_io.read_progress()
 
-    -- Initialize text buffer
-    local content_file = config.content_file
-    if content_file and content_file ~= "" then
-        local full_path = resolve_content_path(content_file)
-        if not full_path then
-            logger.error("Invalid content file path: %s", content_file)
-        else
-            logger.debug("Content file path: %s", full_path)
+    -- Initialize dual source manager
+    dual_source_mgr = camouflage.new()
+    local init_ok = dual_source_mgr:init(config, progress)
 
-            local init_ok = text_buffer.init(full_path, byte_offset, utf8_offset)
-            if not init_ok then
-                logger.error("Failed to initialize text buffer: %s",
-                    text_buffer.get_error() or "unknown error")
-            else
-                logger.info("Text buffer initialized at offset %d", byte_offset)
-            end
-        end
+    if init_ok then
+        logger.info("DualSourceManager initialized, mode: %s", dual_source_mgr:get_mode())
     else
-        logger.warning("No content file configured")
+        logger.error("Failed to initialize DualSourceManager")
     end
 
     -- Store speed in environment
@@ -113,6 +85,14 @@ function M.init(env)
         end
     )
 
+    -- Set up processor references for standalone mode
+    backspace.dual_source_mgr = dual_source_mgr
+    mode_switcher.dual_source_mgr = dual_source_mgr
+    mode_switcher.on_mode_change = function(new_mode)
+        -- Clear cache on mode change
+        query_cache = {}
+    end
+
     env[ENV_KEYS.INITIALIZED] = true
     logger.info("MoyuPie initialized successfully")
 end
@@ -123,9 +103,12 @@ end
 local function on_commit(ctx, env)
     local cand = ctx:get_selected_candidate()
 
-    -- Process all candidate types (not just "custom")
-    -- This fixes the issue where only custom type was tracked
     if not cand then
+        return
+    end
+
+    -- Check if this is our candidate
+    if cand.type ~= "moyupie" then
         return
     end
 
@@ -134,65 +117,90 @@ local function on_commit(ctx, env)
         return
     end
 
-    local byte_count = #text
-    local char_count = utf8.len(text) or 0
+    logger.debug("Committed: %s", text)
 
-    logger.debug("Committed: %d bytes, %d chars", byte_count, char_count)
+    -- Get display and output text for dual source tracking
+    local display_text = text
+    local output_text = nil
 
-    -- Advance text buffer position
-    text_buffer.advance(byte_count, char_count)
+    -- In disguise mode, the committed text is from output source
+    -- We need to advance both sources appropriately
+    if dual_source_mgr then
+        local mode = dual_source_mgr:get_mode()
+        if mode == "disguise" then
+            -- In disguise mode, text is from output source
+            -- Display text is tracked separately
+            output_text = text
+        end
+        dual_source_mgr:commit(display_text, output_text)
+    end
 
     -- Clear query cache
     query_cache = {}
+    cache_keys_order = {}
 
     -- Save progress atomically
-    local state = text_buffer.get_state()
-    local save_ok = config_io.write_progress(state.byte_offset, state.utf8_offset)
+    if dual_source_mgr then
+        local progress = dual_source_mgr:get_progress()
+        local save_ok = config_io.write_progress(progress)
 
-    if save_ok then
-        logger.debug("Progress saved: byte=%d, utf8=%d",
-            state.byte_offset, state.utf8_offset)
-    else
-        logger.error("Failed to save progress")
+        if save_ok then
+            logger.debug("Progress saved: offset=%d", progress.offset or 0)
+        else
+            logger.error("Failed to save progress")
+        end
     end
 end
 
 -- Expose on_commit for module reference
 M.on_commit = on_commit
 
---- Query text from buffer with caching
+--- Query text from dual source manager with caching
 -- @param char_length number Number of UTF-8 characters to retrieve
--- @return string Text content
+-- @return string, string display_text, output_text
 local function query_text(char_length)
     -- Check cache first
-    if query_cache[char_length] then
+    local cache_key = char_length
+    if query_cache[cache_key] then
         logger.debug("Cache hit for length %d", char_length)
-        return query_cache[char_length]
+        return query_cache[cache_key].display, query_cache[cache_key].output
     end
 
-    -- Check if buffer is finished
-    if text_buffer.is_finished() then
+    if not dual_source_mgr or not dual_source_mgr:is_initialized() then
+        return "", ""
+    end
+
+    -- Check if finished
+    if dual_source_mgr:is_finished() then
         -- Try to reinitialize from config
         local config = config_io.read_config()
-        if config and config.content_file ~= "" then
-            local full_path = resolve_content_path(config.content_file)
-            if full_path then
-                local byte_offset, utf8_offset = config_io.get_effective_offset()
-                text_buffer.init(full_path, byte_offset, utf8_offset)
-            end
+        local progress = config_io.read_progress()
+        if config then
+            dual_source_mgr:init(config, progress)
         end
-        return ""
+        return "", ""
     end
 
-    -- Get text from buffer
-    local text = text_buffer.get_text(char_length)
+    -- Get text from dual source manager
+    local display_text = dual_source_mgr:get_display_text(char_length)
+    local output_text = dual_source_mgr:get_output_text(char_length)
 
-    -- Cache result
-    if text and text ~= "" then
-        query_cache[char_length] = text
+    -- Cache result with LRU eviction
+    if display_text and display_text ~= "" then
+        query_cache[cache_key] = {
+            display = display_text,
+            output = output_text
+        }
+        table.insert(cache_keys_order, cache_key)
+
+        -- Evict oldest entry if cache is full
+        while #cache_keys_order > MAX_CACHE_SIZE do
+            local oldest = table.remove(cache_keys_order, 1)
+            query_cache[oldest] = nil
+        end
     end
 
-    return text or ""
+    return display_text or "", output_text or ""
 end
 
 --- Main filter function
@@ -227,17 +235,30 @@ function M.func(input, env)
     logger.debug("Input: %s (len=%d), requesting %d chars",
         input_text, input_len, request_len)
 
-    -- Query text from buffer
-    local novel_text = query_text(request_len)
+    -- Query text from dual source manager
+    local display_text, output_text = query_text(request_len)
 
-    -- Create custom candidate with novel text
-    if novel_text and novel_text ~= "" then
+    -- Create custom candidate
+    if display_text and display_text ~= "" then
+        local mode = dual_source_mgr and dual_source_mgr:get_mode() or "normal"
+        local cand_text, cand_comment
+
+        if mode == "disguise" and output_text and output_text ~= "" then
+            -- Disguise mode: output text as candidate, display in comment
+            cand_text = output_text
+            cand_comment = display_text  -- Show reading content in comment
+        else
+            -- Normal mode: display text as candidate
+            cand_text = display_text
+            cand_comment = ""
+        end
+
         local custom_cand = Candidate(
             "moyupie",           -- type
             first.start,        -- start position
             first._end,         -- end position
-            novel_text,         -- text content
-            ""                  -- comment (empty for cleaner UI)
+            cand_text,          -- text content (what gets committed)
+            cand_comment        -- comment (displayed after text)
         )
 
         -- Insert custom candidate at the beginning
@@ -263,14 +284,123 @@ function M.fini(env)
     end
 
     -- Save final progress
-    local state = text_buffer.get_state()
-    if state and state.byte_offset > 0 then
-        config_io.write_progress(state.byte_offset, state.utf8_offset)
+    if dual_source_mgr and dual_source_mgr:is_initialized() then
+        local progress = dual_source_mgr:get_progress()
+        config_io.write_progress(progress)
         logger.info("Final progress saved")
     end
 
+    -- Clear global references
+    dual_source_mgr = nil
+    backspace.dual_source_mgr = nil
+    mode_switcher.dual_source_mgr = nil
+
     env[ENV_KEYS.INITIALIZED] = false
     logger.info("MoyuPie shutdown complete")
+end
+
+-- ============================================================
+-- Processor Functions (for RIME lua_processor registration)
+-- ============================================================
+
+--- Combined processor handling both backspace and mode switch
+-- Register as: lua_processor@*moyupie_processor
+-- @param key_event KeyEvent object
+-- @param env table RIME environment object
+-- @return number kRejected/kAccepted/kNoop
+function M.processor(key_event, env)
+    -- Only handle key press, not release
+    if key_event:release() then
+        return kNoop
+    end
+
+    local key_repr = key_event:repr()
+
+    -- Check mode switch first (Ctrl+Shift+D)
+    if key_repr == "Control+Shift+d" or key_repr == "Control+Shift+D" or
+       key_repr == "Shift+Control+d" or key_repr == "Shift+Control+D" then
+
+        if dual_source_mgr then
+            local new_mode = dual_source_mgr:toggle_mode()
+            logger.info("Mode switched to: %s", new_mode)
+
+            -- Update config for persistence
+            local config = config_io.read_config()
+            if config then
+                config.mode = new_mode
+                config_io.write_config(config)
+            end
+
+            -- Clear cache
+            query_cache = {}
+
+            -- Refresh UI
+            local context = env.engine.context
+            if context then
+                context:refresh_non_confirmed_composition()
+            end
+
+            return kAccepted
+        end
+    end
+
+    -- Check backspace reread
+    if key_repr == "BackSpace" then
+        local context = env.engine.context
+        if context then
+            local input = context.input
+            -- Only reread when input is empty
+            if (not input or input == "") and dual_source_mgr then
+                if dual_source_mgr:is_initialized() then
+                    local success = dual_source_mgr:reread()
+                    if success then
+                        logger.info("Reread triggered")
+                        query_cache = {}
+                        context:refresh_non_confirmed_composition()
+                        return kAccepted
+                    end
+                end
+            end
+        end
+    end
+
+    return kNoop
+end
+
+-- ============================================================
+-- Processor initialization (for standalone processor mode)
+-- ============================================================
+
+--- Initialize processor (if registered separately)
+-- @param env table RIME environment object
+function M.processor_init(env)
+    -- Processor uses global dual_source_mgr set by filter init
+    logger.info("MoyuPie processor initialized")
+end
+
+--- Cleanup processor
+-- @param env table RIME environment object
+function M.processor_fini(env)
+    logger.info("MoyuPie processor shutdown")
+end
+
+-- ============================================================
+-- Utility exports for external use
+-- ============================================================
+
+--- Get current mode
+-- @return string "normal" or "disguise"
+function M.get_mode()
+    if dual_source_mgr then
+        return dual_source_mgr:get_mode()
+    end
+    return "normal"
+end
+
+--- Get dual source manager (for advanced usage)
+-- @return DualSourceManager|nil
+function M.get_dual_source_mgr()
+    return dual_source_mgr
 end
 
 return M

@@ -91,9 +91,12 @@ end
 --- Read configuration file
 -- Config file format (line-based):
 --   Line 1: initial offset (number)
---   Line 2: content file path (string)
+--   Line 2: content file path / reading_file (string)
 --   Line 3: speed multiplier (number)
--- @return table|nil Configuration table {offset, content_file, speed}
+--   Line 4: mode - "normal" or "disguise" (optional, default: normal)
+--   Line 5: output_file - path for disguise mode (optional)
+--   Line 6: output_offset - offset for output file (optional)
+-- @return table|nil Configuration table
 function M.read_config()
     local path = platform.get_config_path(CONFIG_FILE)
     if not path then
@@ -107,11 +110,11 @@ function M.read_config()
 
     local config = {}
 
-    -- Line 1: offset
+    -- Line 1: offset (reading source offset)
     local line = f:read("*l")
     config.offset = tonumber(line) or 0
 
-    -- Line 2: content file path
+    -- Line 2: content file path (reading source)
     line = f:read("*l")
     config.content_file = line or ""
 
@@ -119,12 +122,28 @@ function M.read_config()
     line = f:read("*l")
     config.speed = tonumber(line) or 1
 
+    -- Line 4: mode (optional, default: normal)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.mode = line
+    else
+        config.mode = "normal"
+    end
+
+    -- Line 5: output file (for disguise mode)
+    line = f:read("*l")
+    config.output_file = line or ""
+
+    -- Line 6: output offset
+    line = f:read("*l")
+    config.output_offset = tonumber(line) or 0
+
     f:close()
     return config
 end
 
 --- Write configuration file
--- @param config table Configuration {offset, content_file, speed}
+-- @param config table Configuration {offset, content_file, speed, mode, output_file, output_offset}
 -- @return boolean Success status
 function M.write_config(config)
     local path = platform.get_config_path(CONFIG_FILE)
@@ -135,10 +154,13 @@ function M.write_config(config)
     -- Ensure directory exists
     platform.ensure_dir(platform.get_moyupie_dir())
 
-    local content = string.format("%d\n%s\n%s\n",
+    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n",
         config.offset or 0,
         config.content_file or "",
-        config.speed or 1
+        config.speed or 1,
+        config.mode or "normal",
+        config.output_file or "",
+        config.output_offset or 0
     )
 
     return M.atomic_write(path, content)
@@ -146,10 +168,14 @@ end
 
 --- Read progress file
 -- Progress file format (key=value):
---   offset=12345
---   utf8_offset=6789
+--   offset=12345              (reading source byte offset)
+--   utf8_offset=6789          (reading source UTF-8 offset)
+--   output_offset=1234        (output source byte offset, for disguise mode)
+--   output_utf8_offset=567    (output source UTF-8 offset)
+--   last_read_bytes=20        (last committed text byte count, for reread)
+--   last_read_chars=10        (last committed text char count, for reread)
 --   last_update=2025-12-03T10:30:00
--- @return table|nil Progress table {offset, utf8_offset, last_update}
+-- @return table|nil Progress table
 function M.read_progress()
     local path = platform.get_config_path(PROGRESS_FILE)
     if not path then
@@ -167,7 +193,10 @@ function M.read_progress()
         if not line:match("^%s*$") then
             local key, value = line:match("^([%w_]+)=(.+)$")
             if key and value then
-                if key == "offset" or key == "utf8_offset" then
+                -- Numeric fields
+                if key == "offset" or key == "utf8_offset" or
+                   key == "output_offset" or key == "output_utf8_offset" or
+                   key == "last_read_bytes" or key == "last_read_chars" then
                     progress[key] = tonumber(value) or 0
                 else
                     progress[key] = value
@@ -181,10 +210,12 @@ function M.read_progress()
 end
 
 --- Write progress file using atomic write
--- @param offset number Byte offset
--- @param utf8_offset number UTF-8 character offset
+-- @param progress table Progress data with optional fields:
+--   offset, utf8_offset - reading source offsets
+--   output_offset, output_utf8_offset - output source offsets (disguise mode)
+--   last_read_bytes, last_read_chars - for reread feature
 -- @return boolean Success status
-function M.write_progress(offset, utf8_offset)
+function M.write_progress(progress)
     local path = platform.get_config_path(PROGRESS_FILE)
     if not path then
         return false
@@ -193,13 +224,36 @@ function M.write_progress(offset, utf8_offset)
     -- Ensure directory exists
     platform.ensure_dir(platform.get_moyupie_dir())
 
-    local content = string.format(
-        "offset=%d\nutf8_offset=%d\nlast_update=%s\n",
-        offset or 0,
-        utf8_offset or 0,
-        os.date("%Y-%m-%dT%H:%M:%S")
-    )
+    -- Handle legacy call signature: write_progress(offset, utf8_offset)
+    if type(progress) == "number" then
+        local offset = progress
+        local utf8_offset = select(2, ...) or 0
+        progress = { offset = offset, utf8_offset = utf8_offset }
+    end
 
+    local lines = {}
+    table.insert(lines, string.format("offset=%d", progress.offset or 0))
+    table.insert(lines, string.format("utf8_offset=%d", progress.utf8_offset or 0))
+
+    -- Output source progress (for disguise mode)
+    if progress.output_offset then
+        table.insert(lines, string.format("output_offset=%d", progress.output_offset))
+    end
+    if progress.output_utf8_offset then
+        table.insert(lines, string.format("output_utf8_offset=%d", progress.output_utf8_offset))
+    end
+
+    -- Last read info (for reread feature)
+    if progress.last_read_bytes then
+        table.insert(lines, string.format("last_read_bytes=%d", progress.last_read_bytes))
+    end
+    if progress.last_read_chars then
+        table.insert(lines, string.format("last_read_chars=%d", progress.last_read_chars))
+    end
+
+    table.insert(lines, string.format("last_update=%s", os.date("%Y-%m-%dT%H:%M:%S")))
+
+    local content = table.concat(lines, "\n") .. "\n"
     return M.atomic_write(path, content)
 end
 
