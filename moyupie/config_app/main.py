@@ -20,9 +20,14 @@ from core.config_manager import (
     clear_progress
 )
 from core.dropbox_handler import (
-    copy_to_dropbox, get_dropbox_info, get_rime_user_dir
+    copy_to_dropbox, get_dropbox_info, get_rime_user_dir,
+    get_dropbox_dir, ensure_dropbox_dir
 )
 from core.encoding_detector import detect_encoding, get_encoding_info
+from core.rss_fetcher import (
+    fetch_rss, fetch_and_save, is_valid_url, get_feed_info,
+    check_feedparser_available
+)
 
 # Configure logging
 logging.basicConfig(
@@ -83,6 +88,34 @@ class MoyuPieConfigApp(QMainWindow):
         file_layout.addWidget(self.encoding_label)
 
         layout.addWidget(file_group)
+
+        # RSS source group (F104)
+        rss_group = QGroupBox("RSS Source (Optional)")
+        rss_layout = QVBoxLayout(rss_group)
+
+        # RSS URL input
+        rss_input_layout = QHBoxLayout()
+        self.rss_url_edit = QLineEdit()
+        self.rss_url_edit.setPlaceholderText("Enter RSS feed URL (e.g., https://example.com/feed.xml)")
+
+        import_rss_button = QPushButton("Import RSS")
+        import_rss_button.clicked.connect(self.import_rss)
+
+        rss_input_layout.addWidget(self.rss_url_edit)
+        rss_input_layout.addWidget(import_rss_button)
+        rss_layout.addLayout(rss_input_layout)
+
+        # RSS status
+        self.rss_status_label = QLabel("Status: Ready")
+        self.rss_status_label.setStyleSheet("color: gray; font-size: 11px;")
+        rss_layout.addWidget(self.rss_status_label)
+
+        # Feedparser availability check
+        if not check_feedparser_available():
+            self.rss_status_label.setText("Warning: feedparser not installed. Run: pip install feedparser")
+            self.rss_status_label.setStyleSheet("color: orange; font-size: 11px;")
+
+        layout.addWidget(rss_group)
 
         # Settings group
         settings_group = QGroupBox("Settings")
@@ -281,6 +314,106 @@ class MoyuPieConfigApp(QMainWindow):
             self.current_offset = 0
             clear_progress()
             logger.info("Progress reset to 0%")
+
+    def import_rss(self):
+        """Import content from RSS feed (F104)"""
+        url = self.rss_url_edit.text().strip()
+
+        if not url:
+            QMessageBox.warning(
+                self,
+                "No URL",
+                "Please enter an RSS feed URL."
+            )
+            return
+
+        if not is_valid_url(url):
+            QMessageBox.warning(
+                self,
+                "Invalid URL",
+                "Please enter a valid HTTP/HTTPS URL."
+            )
+            return
+
+        # Update status
+        self.rss_status_label.setText("Status: Fetching RSS feed...")
+        self.rss_status_label.setStyleSheet("color: blue; font-size: 11px;")
+        QApplication.processEvents()  # Force UI update
+
+        # Fetch RSS
+        success, content = fetch_rss(url, max_items=50)
+
+        if not success:
+            self.rss_status_label.setText(f"Error: {content}")
+            self.rss_status_label.setStyleSheet("color: red; font-size: 11px;")
+            QMessageBox.warning(
+                self,
+                "RSS Import Failed",
+                f"Failed to fetch RSS:\n{content}"
+            )
+            return
+
+        # Generate filename from URL
+        from urllib.parse import urlparse
+        import hashlib
+        parsed = urlparse(url)
+        domain = parsed.netloc.replace('.', '_')
+        url_hash = hashlib.md5(url.encode()).hexdigest()[:8]
+        filename = f"rss_{domain}_{url_hash}.txt"
+
+        # Save to dropbox
+        dropbox_path = ensure_dropbox_dir()
+        if not dropbox_path:
+            self.rss_status_label.setText("Error: Cannot find RIME dropbox directory")
+            self.rss_status_label.setStyleSheet("color: red; font-size: 11px;")
+            return
+
+        output_path = dropbox_path / filename
+
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+
+            # Update file path display
+            relative_path = f"moyupie_books/{filename}"
+            self.current_file = relative_path
+            self.file_path_edit.setText(f"RSS: {parsed.netloc} -> {relative_path}")
+
+            # Reset progress for new content
+            self.percentage_spinbox.setValue(0.0)
+            self.progress_bar.setValue(0)
+            self.current_offset = 0
+
+            # Update status
+            char_count = len(content)
+            self.rss_status_label.setText(f"Status: Imported {char_count} characters")
+            self.rss_status_label.setStyleSheet("color: green; font-size: 11px;")
+
+            # Update encoding label
+            self.encoding_label.setText("Encoding: UTF-8 (RSS content)")
+            self.encoding_label.setStyleSheet("color: green; font-size: 11px;")
+
+            logger.info(f"RSS imported: {url} -> {output_path}")
+
+            QMessageBox.information(
+                self,
+                "RSS Import Successful",
+                f"RSS content imported successfully.\n"
+                f"Characters: {char_count}\n"
+                f"File: {relative_path}"
+            )
+
+        except Exception as e:
+            error_msg = f"Failed to save RSS content: {e}"
+            self.rss_status_label.setText(f"Error: {error_msg}")
+            self.rss_status_label.setStyleSheet("color: red; font-size: 11px;")
+            logger.error(error_msg)
+            QMessageBox.warning(
+                self,
+                "Save Failed",
+                error_msg
+            )
 
 
 def main():

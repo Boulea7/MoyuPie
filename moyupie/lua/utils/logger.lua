@@ -182,4 +182,100 @@ function M.clear()
     end
 end
 
+-- ============================================================
+-- Reading Log (F202) - Separate from debug logging
+-- Records committed text to a user-specified file
+-- ============================================================
+
+-- Reading log configuration (independent of debug logging)
+local reading_log = {
+    enabled = false,
+    file_path = nil
+}
+
+--- Initialize reading log with file path
+-- @param file_path string Path to reading log file
+-- @param enabled boolean Enable/disable reading log
+function M.init_reading_log(file_path, enabled)
+    reading_log.enabled = enabled or false
+    reading_log.file_path = file_path
+
+    if reading_log.enabled and reading_log.file_path then
+        -- Ensure parent directory exists
+        local dir = reading_log.file_path:match("^(.+)[/\\][^/\\]+$")
+        if dir then
+            platform.ensure_dir(dir)
+        end
+        M.info("Reading log initialized: %s", reading_log.file_path)
+    end
+end
+
+--- Check if reading log is active
+-- @return boolean True if reading log is enabled and configured
+function M.is_reading_log_active()
+    return reading_log.enabled and reading_log.file_path ~= nil
+        and reading_log.file_path ~= ""
+end
+
+--- Write reading content to log file
+-- Format: [2025-12-07 10:30:00] 张三走进房间...
+-- @param text string The reading text that was committed
+-- @param timestamp string Optional timestamp (defaults to current time)
+-- @return boolean Success status
+function M.write_reading_log(text, timestamp)
+    if not M.is_reading_log_active() then
+        return false
+    end
+
+    if not text or text == "" then
+        return false
+    end
+
+    -- Use provided timestamp or generate current
+    timestamp = timestamp or os.date("%Y-%m-%d %H:%M:%S")
+
+    -- Format: [timestamp] text
+    local line = string.format("[%s] %s\n", timestamp, text)
+
+    -- Append to reading log file
+    local f, err = io.open(reading_log.file_path, "a")
+    if not f then
+        M.warning("Failed to open reading log: %s", err or "unknown error")
+        return false
+    end
+
+    -- Protect both write and close operations
+    local ok, write_err = pcall(function()
+        f:write(line)
+        f:flush()
+        f:close()
+    end)
+
+    if not ok then
+        -- Ensure file is closed even on error
+        pcall(function() f:close() end)
+        M.warning("Failed to write reading log: %s", write_err or "unknown error")
+        return false
+    end
+
+    return true
+end
+
+--- Get reading log file path
+-- @return string|nil Current reading log file path
+function M.get_reading_log_path()
+    return reading_log.file_path
+end
+
+--- Clear reading log file
+function M.clear_reading_log()
+    if reading_log.file_path then
+        local f = io.open(reading_log.file_path, "w")
+        if f then
+            f:close()
+            M.info("Reading log cleared: %s", reading_log.file_path)
+        end
+    end
+end
+
 return M

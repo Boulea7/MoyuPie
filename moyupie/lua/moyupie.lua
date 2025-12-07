@@ -1,10 +1,12 @@
 -- ============================================================
--- MoyuPie - RIME Filter & Processor Entry Module (v1.1.0)
+-- MoyuPie - RIME Filter & Processor Entry Module (v1.2.0)
 -- Integrates dual-source camouflage, backspace reread, mode switch
+-- Adds customizable hotkeys (F108) and reading log (F202)
 -- ============================================================
 
 local platform = require("moyupie.lua.core.platform")
 local config_io = require("moyupie.lua.core.config_io")
+local hotkey_config = require("moyupie.lua.core.hotkey_config")
 local logger = require("moyupie.lua.utils.logger")
 local camouflage = require("moyupie.lua.features.camouflage")
 local backspace = require("moyupie.lua.features.backspace")
@@ -46,7 +48,7 @@ function M.init(env)
         level = logger.LEVEL.DEBUG
     })
 
-    logger.info("MoyuPie v1.1.0 initializing...")
+    logger.info("MoyuPie v1.2.0 initializing...")
 
     -- Read configuration
     local config = config_io.read_config()
@@ -58,7 +60,11 @@ function M.init(env)
             speed = 1,
             mode = "normal",
             output_file = "",
-            output_offset = 0
+            output_offset = 0,
+            mode_switch_key = "Control+Shift+d",
+            reread_key = "BackSpace",
+            log_enabled = false,
+            log_file = ""
         }
     end
 
@@ -77,6 +83,18 @@ function M.init(env)
 
     -- Store speed in environment
     env[ENV_KEYS.SPEED] = config.speed or 1
+
+    -- F108: Configure customizable hotkeys
+    mode_switcher.set_hotkey(config.mode_switch_key)
+    backspace.set_hotkey(config.reread_key)
+    logger.info("Hotkeys configured: mode_switch=%s, reread=%s",
+        mode_switcher.get_hotkey(), backspace.get_hotkey())
+
+    -- F202: Initialize reading log
+    if config.log_enabled and config.log_file and config.log_file ~= "" then
+        logger.init_reading_log(config.log_file, true)
+        logger.info("Reading log enabled: %s", config.log_file)
+    end
 
     -- Register commit notifier to track text selection
     env[ENV_KEYS.COMMIT_NOTIFIER] = env.engine.context.commit_notifier:connect(
@@ -129,10 +147,21 @@ local function on_commit(ctx, env)
         local mode = dual_source_mgr:get_mode()
         if mode == "disguise" then
             -- In disguise mode, text is from output source
-            -- Display text is tracked separately
+            -- Display text is in the comment, get it from cache
             output_text = text
+            -- Get actual reading content for logging
+            display_text = cand.comment or text
         end
         dual_source_mgr:commit(display_text, output_text)
+    end
+
+    -- F202: Write to reading log if enabled
+    if logger.is_reading_log_active() then
+        local log_text = display_text or text
+        local ok = logger.write_reading_log(log_text)
+        if ok then
+            logger.debug("Reading log written: %s", log_text:sub(1, 20))
+        end
     end
 
     -- Clear query cache
@@ -187,6 +216,16 @@ local function query_text(char_length)
 
     -- Cache result with LRU eviction
     if display_text and display_text ~= "" then
+        -- Remove old entry if exists (prevent duplicates in order list)
+        if query_cache[cache_key] then
+            for i, k in ipairs(cache_keys_order) do
+                if k == cache_key then
+                    table.remove(cache_keys_order, i)
+                    break
+                end
+            end
+        end
+
         query_cache[cache_key] = {
             display = display_text,
             output = output_text
@@ -305,6 +344,7 @@ end
 
 --- Combined processor handling both backspace and mode switch
 -- Register as: lua_processor@*moyupie_processor
+-- Uses dynamic hotkeys from F108 configuration
 -- @param key_event KeyEvent object
 -- @param env table RIME environment object
 -- @return number kRejected/kAccepted/kNoop
@@ -316,10 +356,9 @@ function M.processor(key_event, env)
 
     local key_repr = key_event:repr()
 
-    -- Check mode switch first (Ctrl+Shift+D)
-    if key_repr == "Control+Shift+d" or key_repr == "Control+Shift+D" or
-       key_repr == "Shift+Control+d" or key_repr == "Shift+Control+D" then
-
+    -- F108: Check mode switch using configured hotkey
+    local mode_key = mode_switcher.get_hotkey()
+    if hotkey_config.matches(key_repr, mode_key) then
         if dual_source_mgr then
             local new_mode = dual_source_mgr:toggle_mode()
             logger.info("Mode switched to: %s", new_mode)
@@ -344,8 +383,9 @@ function M.processor(key_event, env)
         end
     end
 
-    -- Check backspace reread
-    if key_repr == "BackSpace" then
+    -- F108: Check reread using configured hotkey
+    local reread_key = backspace.get_hotkey()
+    if hotkey_config.matches(key_repr, reread_key) then
         local context = env.engine.context
         if context then
             local input = context.input

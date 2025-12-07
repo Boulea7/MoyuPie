@@ -1,9 +1,10 @@
 -- ============================================================
 -- MoyuPie - Backspace Reread Processor (F102)
--- Intercepts BackSpace to rewind reading progress
+-- Customizable hotkey to rewind reading progress
 -- ============================================================
 
 local logger = require("moyupie.lua.utils.logger")
+local hotkey_config = require("moyupie.lua.core.hotkey_config")
 
 local M = {}
 
@@ -11,6 +12,30 @@ local M = {}
 local kRejected = 0  -- Pass to next processor
 local kAccepted = 1  -- Consume key, stop processing
 local kNoop = 2      -- Do nothing, pass to next
+
+-- Dynamic hotkey (set from config)
+M.reread_key = "BackSpace"
+
+--- Set reread hotkey
+-- @param hotkey string Hotkey string (e.g., "BackSpace" or "Control+b")
+function M.set_hotkey(hotkey)
+    if hotkey and hotkey ~= "" then
+        local normalized = hotkey_config.normalize(hotkey)
+        if normalized and hotkey_config.is_valid(normalized) then
+            M.reread_key = normalized
+            logger.info("BackspaceProcessor: hotkey set to %s", M.reread_key)
+        else
+            logger.warning("BackspaceProcessor: invalid hotkey %s, using default", hotkey)
+        end
+    end
+end
+
+--- Check if key matches reread hotkey
+-- @param key_repr string Key representation from RIME
+-- @return boolean True if matches
+local function is_reread_key(key_repr)
+    return hotkey_config.matches(key_repr, M.reread_key)
+end
 
 --- Create backspace processor
 -- @param dual_source_mgr DualSourceManager instance from camouflage module
@@ -31,9 +56,9 @@ function M.create_processor(dual_source_mgr)
             return kNoop
         end
 
-        -- Check if BackSpace
+        -- Check if reread key
         local key_repr = key_event:repr()
-        if key_repr ~= "BackSpace" then
+        if not is_reread_key(key_repr) then
             return kNoop
         end
 
@@ -47,7 +72,7 @@ function M.create_processor(dual_source_mgr)
         -- This prevents interference with normal editing
         local input = context.input
         if input and input ~= "" then
-            return kNoop  -- Let normal backspace handle it
+            return kNoop  -- Let normal key handle it
         end
 
         -- Check if manager is initialized and has content to reread
@@ -87,7 +112,7 @@ function M.processor(key_event, env)
         return kNoop
     end
 
-    if key_event:repr() ~= "BackSpace" then
+    if not is_reread_key(key_event:repr()) then
         return kNoop
     end
 
@@ -112,6 +137,12 @@ function M.processor(key_event, env)
     end
 
     return kNoop
+end
+
+--- Get current hotkey
+-- @return string Current reread hotkey
+function M.get_hotkey()
+    return M.reread_key
 end
 
 return M

@@ -96,6 +96,12 @@ end
 --   Line 4: mode - "normal" or "disguise" (optional, default: normal)
 --   Line 5: output_file - path for disguise mode (optional)
 --   Line 6: output_offset - offset for output file (optional)
+--   Line 7: mode_switch_key - hotkey for mode switch (optional, default: Control+Shift+d)
+--   Line 8: reread_key - hotkey for reread (optional, default: BackSpace)
+--   Line 9: log_enabled - 0 or 1 for reading log (optional, default: 0)
+--   Line 10: log_file - reading log file path (optional)
+--   Line 11: content_source_type - "txt" or "rss" (optional, default: txt)
+--   Line 12: rss_url - RSS source URL (optional)
 -- @return table|nil Configuration table
 function M.read_config()
     local path = platform.get_config_path(CONFIG_FILE)
@@ -138,12 +144,48 @@ function M.read_config()
     line = f:read("*l")
     config.output_offset = tonumber(line) or 0
 
+    -- Line 7: mode switch hotkey (optional, default: Control+Shift+d)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.mode_switch_key = line
+    else
+        config.mode_switch_key = "Control+Shift+d"
+    end
+
+    -- Line 8: reread hotkey (optional, default: BackSpace)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.reread_key = line
+    else
+        config.reread_key = "BackSpace"
+    end
+
+    -- Line 9: log enabled (optional, default: 0)
+    line = f:read("*l")
+    config.log_enabled = (tonumber(line) or 0) == 1
+
+    -- Line 10: log file path (optional)
+    line = f:read("*l")
+    config.log_file = line or ""
+
+    -- Line 11: content source type (optional, default: txt)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.content_source_type = line
+    else
+        config.content_source_type = "txt"
+    end
+
+    -- Line 12: RSS URL (optional)
+    line = f:read("*l")
+    config.rss_url = line or ""
+
     f:close()
     return config
 end
 
 --- Write configuration file
--- @param config table Configuration {offset, content_file, speed, mode, output_file, output_offset}
+-- @param config table Configuration with all fields (12 lines)
 -- @return boolean Success status
 function M.write_config(config)
     local path = platform.get_config_path(CONFIG_FILE)
@@ -154,13 +196,19 @@ function M.write_config(config)
     -- Ensure directory exists
     platform.ensure_dir(platform.get_moyupie_dir())
 
-    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n",
+    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%d\n%s\n%s\n%s\n",
         config.offset or 0,
         config.content_file or "",
         config.speed or 1,
         config.mode or "normal",
         config.output_file or "",
-        config.output_offset or 0
+        config.output_offset or 0,
+        config.mode_switch_key or "Control+Shift+d",
+        config.reread_key or "BackSpace",
+        config.log_enabled and 1 or 0,
+        config.log_file or "",
+        config.content_source_type or "txt",
+        config.rss_url or ""
     )
 
     return M.atomic_write(path, content)

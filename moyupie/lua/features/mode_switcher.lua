@@ -1,10 +1,11 @@
 -- ============================================================
 -- MoyuPie - Mode Switcher Processor (F103)
--- Hotkey Ctrl+Shift+D to toggle normal/disguise mode
+-- Customizable hotkey to toggle normal/disguise mode
 -- ============================================================
 
 local logger = require("moyupie.lua.utils.logger")
 local config_io = require("moyupie.lua.core.config_io")
+local hotkey_config = require("moyupie.lua.core.hotkey_config")
 
 local M = {}
 
@@ -13,25 +14,28 @@ local kRejected = 0  -- Pass to next processor
 local kAccepted = 1  -- Consume key, stop processing
 local kNoop = 2      -- Do nothing, pass to next
 
--- Hotkey configuration
--- RIME key representation for Ctrl+Shift+D
-local MODE_SWITCH_KEYS = {
-    "Control+Shift+d",
-    "Control+Shift+D",
-    "Shift+Control+d",
-    "Shift+Control+D"
-}
+-- Dynamic hotkey (set from config)
+M.mode_switch_key = "Control+Shift+d"
+
+--- Set mode switch hotkey
+-- @param hotkey string Hotkey string (e.g., "Control+Shift+d")
+function M.set_hotkey(hotkey)
+    if hotkey and hotkey ~= "" then
+        local normalized = hotkey_config.normalize(hotkey)
+        if normalized and hotkey_config.is_valid(normalized) then
+            M.mode_switch_key = normalized
+            logger.info("ModeSwitcher: hotkey set to %s", M.mode_switch_key)
+        else
+            logger.warning("ModeSwitcher: invalid hotkey %s, using default", hotkey)
+        end
+    end
+end
 
 --- Check if key matches mode switch hotkey
 -- @param key_repr string Key representation from RIME
 -- @return boolean True if matches
 local function is_mode_switch_key(key_repr)
-    for _, key in ipairs(MODE_SWITCH_KEYS) do
-        if key_repr == key then
-            return true
-        end
-    end
-    return false
+    return hotkey_config.matches(key_repr, M.mode_switch_key)
 end
 
 --- Create mode switcher processor
@@ -136,6 +140,12 @@ function M.get_mode_display(mode)
     else
         return "[普通模式]"
     end
+end
+
+--- Get current hotkey
+-- @return string Current mode switch hotkey
+function M.get_hotkey()
+    return M.mode_switch_key
 end
 
 return M
