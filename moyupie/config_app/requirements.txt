@@ -1,0 +1,3 @@
+# MoyuPie Configuration Tool Dependencies
+PySide6>=6.5.0
+chardet>=5.0.0
