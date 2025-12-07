@@ -13,6 +13,13 @@ local PROGRESS_FILE = "progress.dat"
 
 --- Atomic file write using temp file + rename
 -- Ensures crash safety: either complete write or no change
+--
+-- SECURITY NOTE: Lua standard library lacks fsync() system call.
+-- f:flush() only flushes to OS buffer, not guaranteed to disk.
+-- Risk: System crash before OS flush may cause data loss.
+-- Mitigation: This is acceptable for progress tracking use case.
+-- For critical data, use Python side with os.fsync().
+--
 -- @param path string Target file path
 -- @param content string Content to write
 -- @return boolean Success status
@@ -31,7 +38,7 @@ function M.atomic_write(path, content)
 
     local ok, write_err = pcall(function()
         f:write(content)
-        f:flush()  -- Ensure data is flushed to disk
+        f:flush()  -- Flushes to OS buffer (not fsync - see note above)
     end)
     f:close()
 

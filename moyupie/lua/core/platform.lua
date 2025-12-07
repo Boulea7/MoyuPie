@@ -133,18 +133,39 @@ end
 
 --- Ensure directory exists (create if not)
 -- Note: This is a best-effort function, may fail silently
+-- Security: validates path to prevent command injection
 -- @param dir_path string Directory path
 -- @return boolean True if directory exists or was created
 function M.ensure_dir(dir_path)
-    if not dir_path then
+    if not dir_path or dir_path == "" then
         return false
     end
+
+    -- Security: reject shell metacharacters to prevent command injection
+    -- Only allow: alphanumeric, path separators, underscore, dash, dot, space
+    if dir_path:match('[;&|`$\n<>(){}\'"]') then
+        return false
+    end
+
+    -- Security: verify path starts with home directory prefix
+    local home = M.get_home_directory()
+    if home then
+        -- Escape magic characters in home path for pattern matching
+        local home_pattern = home:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+        if not dir_path:match("^" .. home_pattern) then
+            return false  -- Reject paths outside home directory
+        end
+    end
+
+    -- Escape any remaining quotes for safety
+    local safe_path = dir_path:gsub('"', '\\"')
+
     -- Try to create directory using os-specific command
     -- This is a workaround since Lua doesn't have native mkdir
     if M.IS_WINDOWS then
-        os.execute('mkdir "' .. dir_path .. '" 2>nul')
+        os.execute('mkdir "' .. safe_path .. '" 2>nul')
     else
-        os.execute('mkdir -p "' .. dir_path .. '" 2>/dev/null')
+        os.execute('mkdir -p "' .. safe_path .. '" 2>/dev/null')
     end
     return true
 end

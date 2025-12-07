@@ -13,6 +13,46 @@ local M = {}
 -- Query cache for performance optimization
 local query_cache = {}
 
+--- Resolve content file path (handle relative paths)
+-- Security: rejects path traversal attempts and paths outside RIME directory
+-- @param content_file string Path from config (may be relative)
+-- @return string|nil Full path to content file, or nil if unsafe
+local function resolve_content_path(content_file)
+    if not content_file or content_file == "" then
+        return nil
+    end
+
+    -- Security: reject path traversal attempts
+    if content_file:find("%.%.") then
+        logger.warning("Blocked unsafe path traversal: %s", content_file)
+        return nil
+    end
+
+    local rime_dir = platform.get_rime_user_dir()
+    if not rime_dir then
+        return nil
+    end
+
+    local full_path
+    -- Check if absolute path (Unix: starts with /, Windows: starts with drive letter)
+    if content_file:match("^[/\\]") or content_file:match("^%a:") then
+        full_path = content_file
+        -- Security: verify absolute path is within RIME directory
+        -- Normalize path separators for comparison
+        local normalized_path = full_path:gsub("\\", "/")
+        local normalized_rime = rime_dir:gsub("\\", "/")
+        if not normalized_path:find(normalized_rime, 1, true) then
+            logger.warning("Blocked path outside RIME directory: %s", content_file)
+            return nil
+        end
+    else
+        -- Relative path: prepend RIME user directory
+        full_path = rime_dir .. platform.PATH_SEP .. content_file
+    end
+
+    return full_path
+end
+
 -- Environment state keys
 local ENV_KEYS = {
     SPEED = "speed",
@@ -45,12 +85,19 @@ function M.init(env)
     -- Initialize text buffer
     local content_file = config.content_file
     if content_file and content_file ~= "" then
-        local init_ok = text_buffer.init(content_file, byte_offset, utf8_offset)
-        if not init_ok then
-            logger.error("Failed to initialize text buffer: %s",
-                text_buffer.get_error() or "unknown error")
+        local full_path = resolve_content_path(content_file)
+        if not full_path then
+            logger.error("Invalid content file path: %s", content_file)
         else
-            logger.info("Text buffer initialized at offset %d", byte_offset)
+            logger.debug("Content file path: %s", full_path)
+
+            local init_ok = text_buffer.init(full_path, byte_offset, utf8_offset)
+            if not init_ok then
+                logger.error("Failed to initialize text buffer: %s",
+                    text_buffer.get_error() or "unknown error")
+            else
+                logger.info("Text buffer initialized at offset %d", byte_offset)
+            end
         end
     else
         logger.warning("No content file configured")
@@ -128,8 +175,11 @@ local function query_text(char_length)
         -- Try to reinitialize from config
         local config = config_io.read_config()
         if config and config.content_file ~= "" then
-            local byte_offset, utf8_offset = config_io.get_effective_offset()
-            text_buffer.init(config.content_file, byte_offset, utf8_offset)
+            local full_path = resolve_content_path(config.content_file)
+            if full_path then
+                local byte_offset, utf8_offset = config_io.get_effective_offset()
+                text_buffer.init(full_path, byte_offset, utf8_offset)
+            end
         end
         return ""
     end
