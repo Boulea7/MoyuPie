@@ -107,6 +107,8 @@ function TextBuffer:load_chunk()
     if start_byte and is_utf8_continuation(start_byte) then
         -- Still in continuation bytes - corrupted data
         self.error_message = "UTF-8 boundary correction failed"
+        logger.error("UTF-8 boundary correction failed for file: %s at offset %d",
+            self.file_path or "unknown", self.byte_offset)
         self.finished = true
         f:close()
         return false
@@ -119,6 +121,8 @@ function TextBuffer:load_chunk()
     local ok = content ~= "" and pcall(utf8.codes, content)
     if not ok then
         self.error_message = "UTF-8 correction failed"
+        logger.error("UTF-8 validation failed for file: %s at offset %d",
+            self.file_path or "unknown", self.byte_offset)
         self.finished = true
         f:close()
         return false
@@ -289,6 +293,38 @@ function DualSourceManager:init(config, progress)
     return self.initialized
 end
 
+--- Normalize path for comparison (lowercase on Windows, forward slashes)
+-- @param path string Path to normalize
+-- @return string Normalized path without trailing slash
+local function normalize_path(path)
+    if not path then return "" end
+    local norm = path:gsub("\\", "/"):gsub("/+$", "")
+    -- Lowercase on Windows for case-insensitive comparison
+    if platform.OS == "Windows" then
+        norm = norm:lower()
+    end
+    return norm
+end
+
+--- Check if path is strictly within base directory (prefix match)
+-- Prevents bypass via similar directory names like /rime_evil/
+-- @param path string Path to check
+-- @param base string Base directory
+-- @return boolean True if path is within base
+local function is_path_within(path, base)
+    local norm_path = normalize_path(path)
+    local norm_base = normalize_path(base)
+
+    -- Exact match is allowed
+    if norm_path == norm_base then
+        return true
+    end
+
+    -- Strict prefix match: must be base + "/"
+    local prefix = norm_base .. "/"
+    return norm_path:sub(1, #prefix) == prefix
+end
+
 --- Resolve content path (relative to RIME directory)
 -- Security: comprehensive path traversal protection
 -- @param file_path string Path from config
@@ -299,7 +335,7 @@ function DualSourceManager:resolve_path(file_path)
     end
 
     -- Security: comprehensive path traversal checks
-    -- Block: .., URL-encoded dots, NULL bytes, control characters
+    -- Block: .., URL-encoded dots (%2e, %2E), NULL bytes, control characters
     if file_path:match("%.%.") or
        file_path:match("%%2[eE]") or
        file_path:match("%z") or
@@ -322,29 +358,29 @@ function DualSourceManager:resolve_path(file_path)
         return nil
     end
 
-    local rime_normalized = rime_dir:gsub("\\", "/")
+    local resolved_path
 
     -- Handle absolute vs relative paths
     if file_path:match("^[/\\]") or file_path:match("^%a:") then
-        -- Absolute path: verify strictly within RIME directory
-        if not normalized:find(rime_normalized, 1, true) then
-            logger.warning("Path outside RIME directory: %s", file_path)
-            return nil
-        end
-        return file_path
+        -- Absolute path
+        resolved_path = file_path
     else
         -- Relative path: prepend RIME directory
-        local full_path = rime_dir .. platform.PATH_SEP .. file_path
-        local full_normalized = full_path:gsub("\\", "/")
-
-        -- Verify result is within RIME directory
-        if not full_normalized:find(rime_normalized, 1, true) then
-            logger.warning("Resolved path escapes RIME directory: %s", full_path)
-            return nil
-        end
-
-        return full_path
+        resolved_path = rime_dir .. platform.PATH_SEP .. file_path
     end
+
+    -- SECURITY FIX: Use strict prefix matching instead of string.find
+    -- This prevents bypass via directory names like /rime_evil/
+    if not is_path_within(resolved_path, rime_dir) then
+        logger.warning("Path escapes RIME directory: %s -> %s", file_path, resolved_path)
+        return nil
+    end
+
+    -- Note: librime-lua sandbox doesn't have lfs for symlink detection
+    -- Symlink attacks should be mitigated by Python config tool validation
+    -- (dropbox_handler.py checks for symlinks before copying)
+
+    return resolved_path
 end
 
 --- Get display text (from reading source)

@@ -10,7 +10,9 @@ import re
 import socket
 import ipaddress
 from html import unescape
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
+import urllib.request
+import urllib.error
 
 try:
     import feedparser
@@ -27,11 +29,35 @@ SUPPORTED_FORMATS = ['rss', 'atom', 'rss20', 'atom10']
 # Maximum RSS content size (10MB)
 MAX_RSS_SIZE = 10 * 1024 * 1024
 
+# Maximum redirects to follow
+MAX_REDIRECTS = 5
+
+# Download chunk size
+DOWNLOAD_CHUNK_SIZE = 65536
+
+
+def _is_private_ip(ip_str: str) -> bool:
+    """
+    Check if IP address is private/reserved (SSRF protection).
+    Supports both IPv4 and IPv6.
+
+    Args:
+        ip_str: IP address string
+
+    Returns:
+        True if IP is private/loopback/link-local
+    """
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+        return ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved
+    except ValueError:
+        return True  # Invalid IP, treat as unsafe
+
 
 def is_valid_url(url: str) -> bool:
     """
     Validate URL and block SSRF attempts.
-    Blocks localhost and private IP addresses.
+    Blocks localhost and private IP addresses (IPv4 and IPv6).
 
     Args:
         url: URL string to validate
@@ -63,25 +89,97 @@ def is_valid_url(url: str) -> bool:
             logger.warning(f"Blocked localhost URL: {url}")
             return False
 
-        # Try to resolve hostname and check if private
+        # SECURITY FIX: Use getaddrinfo to resolve both IPv4 and IPv6
         try:
-            ip = socket.gethostbyname(hostname)
-            ip_obj = ipaddress.ip_address(ip)
-
-            # Block private/reserved IP ranges
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
-                logger.warning(f"Blocked private IP URL: {url} -> {ip}")
+            addresses = socket.getaddrinfo(hostname, None)
+            if not addresses:
+                logger.warning(f"Cannot resolve hostname: {hostname}")
                 return False
-        except (socket.gaierror, ValueError):
-            # Cannot resolve - allow but log warning
+
+            for family, _, _, _, sockaddr in addresses:
+                ip_str = sockaddr[0]
+                if _is_private_ip(ip_str):
+                    logger.warning(f"Blocked private IP URL: {url} -> {ip_str}")
+                    return False
+        except socket.gaierror:
+            # Cannot resolve - block for safety
             logger.warning(f"Cannot resolve hostname: {hostname}")
-            pass
+            return False
 
         return True
 
     except Exception as e:
         logger.error(f"URL validation error: {e}")
         return False
+
+
+def _safe_download(url: str, timeout: int) -> bytes:
+    """
+    Safely download URL content with:
+    - Per-request timeout (not global)
+    - Size limit during download
+    - Redirect validation (re-check SSRF on each redirect)
+
+    Args:
+        url: URL to download
+        timeout: Request timeout in seconds
+
+    Returns:
+        Downloaded bytes
+
+    Raises:
+        ValueError: If URL is unsafe or too large
+        urllib.error.URLError: On network errors
+    """
+    visited = set()
+    current_url = url
+
+    for _ in range(MAX_REDIRECTS):
+        # Validate current URL (including after redirects)
+        if not is_valid_url(current_url):
+            raise ValueError(f"Unsafe URL blocked: {current_url}")
+
+        if current_url in visited:
+            raise ValueError("Redirect loop detected")
+        visited.add(current_url)
+
+        req = urllib.request.Request(
+            current_url,
+            headers={"User-Agent": "MoyuPie/1.0 RSS Fetcher"}
+        )
+
+        try:
+            # Per-request timeout (not global socket timeout)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                # Check for redirects (3xx status)
+                if resp.status in (301, 302, 303, 307, 308):
+                    location = resp.getheader("Location", "")
+                    if not location:
+                        raise ValueError("Redirect without Location header")
+                    current_url = urljoin(current_url, location)
+                    continue
+
+                # Read with size limit
+                data = bytearray()
+                while True:
+                    chunk = resp.read(DOWNLOAD_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > MAX_RSS_SIZE:
+                        raise ValueError(f"Download exceeds size limit ({MAX_RSS_SIZE} bytes)")
+
+                return bytes(data)
+        except urllib.error.HTTPError as e:
+            # Handle HTTP redirects that come as exceptions
+            if e.code in (301, 302, 303, 307, 308):
+                location = e.headers.get("Location", "")
+                if location:
+                    current_url = urljoin(current_url, location)
+                    continue
+            raise
+
+    raise ValueError(f"Too many redirects (max {MAX_REDIRECTS})")
 
 
 def _clean_html(html_content: str) -> str:
@@ -143,6 +241,12 @@ def fetch_rss(url: str, max_items: int = 50, timeout: int = 30) -> tuple[bool, s
     """
     Fetch RSS feed and convert to plain text.
 
+    Security improvements:
+    - Uses per-request timeout (not global socket timeout)
+    - Validates URLs on each redirect (SSRF protection)
+    - Supports IPv4 and IPv6 private IP blocking
+    - Limits download size during fetch
+
     Args:
         url: RSS feed URL
         max_items: Maximum number of items to fetch (default 50)
@@ -161,13 +265,13 @@ def fetch_rss(url: str, max_items: int = 50, timeout: int = 30) -> tuple[bool, s
 
     logger.info(f"Fetching RSS from: {url}")
 
-    # SECURITY: Set socket timeout to prevent hanging
-    old_timeout = socket.getdefaulttimeout()
-    socket.setdefaulttimeout(timeout)
-
     try:
-        # Fetch and parse feed with timeout protection
-        feed = feedparser.parse(url)
+        # SECURITY FIX: Use safe download with per-request timeout and redirect validation
+        # This avoids: global socket timeout, unvalidated redirects, unlimited download size
+        raw_bytes = _safe_download(url, timeout)
+
+        # Parse downloaded content (not URL) to avoid feedparser's internal fetching
+        feed = feedparser.parse(raw_bytes)
 
         # Check for errors
         if feed.bozo and feed.bozo_exception:
@@ -208,7 +312,7 @@ def fetch_rss(url: str, max_items: int = 50, timeout: int = 30) -> tuple[bool, s
 
         result = "\n".join(content_parts)
 
-        # SECURITY: Limit content size to prevent memory exhaustion
+        # Additional size check on parsed content
         if len(result) > MAX_RSS_SIZE:
             logger.warning(f"RSS content too large: {len(result)} bytes, truncating")
             result = result[:MAX_RSS_SIZE]
@@ -222,13 +326,15 @@ def fetch_rss(url: str, max_items: int = 50, timeout: int = 30) -> tuple[bool, s
         error_msg = f"RSS fetch timeout after {timeout}s"
         logger.error(error_msg)
         return False, error_msg
+    except ValueError as e:
+        # Security errors from _safe_download
+        error_msg = f"RSS fetch blocked: {e}"
+        logger.error(error_msg)
+        return False, error_msg
     except Exception as e:
         error_msg = f"RSS fetch failed: {e}"
         logger.error(error_msg)
         return False, error_msg
-    finally:
-        # IMPORTANT: Restore original timeout
-        socket.setdefaulttimeout(old_timeout)
 
 
 def fetch_and_save(url: str, output_path: str,

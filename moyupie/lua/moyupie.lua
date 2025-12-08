@@ -75,11 +75,14 @@ function M.init(env)
     dual_source_mgr = camouflage.new()
     local init_ok = dual_source_mgr:init(config, progress)
 
-    if init_ok then
-        logger.info("DualSourceManager initialized, mode: %s", dual_source_mgr:get_mode())
-    else
-        logger.error("Failed to initialize DualSourceManager")
+    if not init_ok then
+        -- CRITICAL: Do not mark as initialized if init failed
+        env[ENV_KEYS.INITIALIZED] = false
+        logger.error("Failed to initialize DualSourceManager; aborting init")
+        return
     end
+
+    logger.info("DualSourceManager initialized, mode: %s", dual_source_mgr:get_mode())
 
     -- Store speed in environment
     env[ENV_KEYS.SPEED] = config.speed or 1

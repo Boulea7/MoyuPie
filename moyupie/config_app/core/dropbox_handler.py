@@ -18,6 +18,12 @@ logger = logging.getLogger(__name__)
 # Dropbox directory name within RIME user directory
 DROPBOX_DIR_NAME = "moyupie_books"
 
+# Maximum file size for dropbox copy (200MB)
+MAX_DROPBOX_FILE_SIZE = 200 * 1024 * 1024
+
+# Chunk size for file copy (1MB)
+COPY_CHUNK_SIZE = 1024 * 1024
+
 
 def _sanitize_filename(name: str) -> Optional[str]:
     """
@@ -205,6 +211,13 @@ def copy_to_dropbox(
     if not source.is_file():
         return False, f"Not a file: {source_path}"
 
+    # SECURITY: Check file size to prevent disk exhaustion
+    file_size = source.stat().st_size
+    if file_size > MAX_DROPBOX_FILE_SIZE:
+        size_mb = file_size / (1024 * 1024)
+        max_mb = MAX_DROPBOX_FILE_SIZE / (1024 * 1024)
+        return False, f"File too large: {size_mb:.1f}MB (max {max_mb:.0f}MB)"
+
     # Ensure dropbox directory exists
     dropbox_dir = ensure_dropbox_dir()
     if not dropbox_dir:
@@ -250,10 +263,13 @@ def copy_to_dropbox(
             logger.info(f"Converted and copied to: {target_path}")
         else:
             # Direct copy using atomic write pattern to avoid symlink attacks
-            with open(source_path, 'rb') as src:
-                content = src.read()
-            with open(tmp_path, 'wb') as dst:
-                dst.write(content)
+            # PERFORMANCE FIX: Use chunked copy to avoid loading entire file into memory
+            with open(source_path, 'rb') as src, open(tmp_path, 'wb') as dst:
+                while True:
+                    chunk = src.read(COPY_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
                 dst.flush()
                 os.fsync(dst.fileno())
             tmp_path.replace(target_path)
