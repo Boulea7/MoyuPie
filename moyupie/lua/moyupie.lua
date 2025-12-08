@@ -110,8 +110,9 @@ function M.init(env)
     backspace.dual_source_mgr = dual_source_mgr
     mode_switcher.dual_source_mgr = dual_source_mgr
     mode_switcher.on_mode_change = function(new_mode)
-        -- Clear cache on mode change
+        -- Clear cache on mode change (both data and order list)
         query_cache = {}
+        cache_keys_order = {}
     end
 
     env[ENV_KEYS.INITIALIZED] = true
@@ -373,8 +374,9 @@ function M.processor(key_event, env)
                 config_io.write_config(config)
             end
 
-            -- Clear cache
+            -- Clear cache (both data and order list)
             query_cache = {}
+            cache_keys_order = {}
 
             -- Refresh UI
             local context = env.engine.context
@@ -399,6 +401,7 @@ function M.processor(key_event, env)
                     if success then
                         logger.info("Reread triggered")
                         query_cache = {}
+                        cache_keys_order = {}
                         context:refresh_non_confirmed_composition()
                         return kAccepted
                     end

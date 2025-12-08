@@ -76,12 +76,44 @@ local function format_message(level, message)
     return string.format("[%s] [%s] %s", timestamp, level_name, message)
 end
 
+--- Get file size in bytes
+-- @param path string File path
+-- @return number File size or 0 if not exists
+local function get_file_size(path)
+    local f = io.open(path, "rb")
+    if not f then return 0 end
+    local size = f:seek("end")
+    f:close()
+    return size or 0
+end
+
+--- Rotate log file if too large
+-- @param path string Log file path
+local function rotate_if_needed(path)
+    if not config.max_size or config.max_size <= 0 then
+        return
+    end
+
+    local size = get_file_size(path)
+    if size < config.max_size then
+        return
+    end
+
+    -- Simple rotation: rename old file with .old suffix, then truncate
+    local backup_path = path .. ".old"
+    os.remove(backup_path)  -- Remove existing backup
+    os.rename(path, backup_path)  -- Move current to backup
+end
+
 --- Write log message to file
 -- @param formatted_message string Formatted log message
 local function write_to_file(formatted_message)
     if not config.log_file then
         return
     end
+
+    -- Check and rotate log file if exceeds max_size
+    rotate_if_needed(config.log_file)
 
     local f = io.open(config.log_file, "a")
     if f then

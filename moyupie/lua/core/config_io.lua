@@ -272,11 +272,12 @@ function M.write_progress(progress)
     -- Ensure directory exists
     platform.ensure_dir(platform.get_moyupie_dir())
 
-    -- Handle legacy call signature: write_progress(offset, utf8_offset)
+    -- Handle legacy call signature: write_progress(offset_number)
+    -- Note: Legacy two-argument call is no longer supported; use table instead
     if type(progress) == "number" then
         local offset = progress
-        local utf8_offset = select(2, ...) or 0
-        progress = { offset = offset, utf8_offset = utf8_offset }
+        progress = { offset = offset, utf8_offset = 0 }
+        logger.warning("Legacy write_progress(number) call detected, use table format instead")
     end
 
     local lines = {}

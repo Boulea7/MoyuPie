@@ -96,8 +96,8 @@ function TextBuffer:load_chunk()
 
     local rel_start = self.byte_offset - backtrack_start
     local backtrack_count = 0
-    -- UTF-8 uses max 4 bytes per character, limit backtrack to prevent infinite loop
-    while rel_start > 0 and backtrack_count < 4 and is_utf8_continuation(raw:byte(rel_start + 1)) do
+    -- Use MAX_UTF8_BACKTRACK constant (6 bytes for safety margin)
+    while rel_start > 0 and backtrack_count < MAX_UTF8_BACKTRACK and is_utf8_continuation(raw:byte(rel_start + 1)) do
         rel_start = rel_start - 1
         backtrack_count = backtrack_count + 1
     end
@@ -300,7 +300,7 @@ local function normalize_path(path)
     if not path then return "" end
     local norm = path:gsub("\\", "/"):gsub("/+$", "")
     -- Lowercase on Windows for case-insensitive comparison
-    if platform.OS == "Windows" then
+    if platform.IS_WINDOWS then
         norm = norm:lower()
     end
     return norm

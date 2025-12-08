@@ -337,12 +337,16 @@ def calculate_percentage(offset: int, file_path: str) -> float:
     Calculate reading progress as percentage.
 
     Args:
-        offset: Current byte offset
+        offset: Current byte offset (must be non-negative)
         file_path: Path to the content file
 
     Returns:
-        Percentage (0.0 - 100.0)
+        Percentage (0.0 - 100.0), clamped to valid range
     """
+    # Boundary check: ensure offset is non-negative
+    if offset < 0:
+        offset = 0
+
     path = _resolve_content_path(file_path)
     if not path or not path.exists():
         return 0.0
@@ -351,7 +355,9 @@ def calculate_percentage(offset: int, file_path: str) -> float:
         file_size = path.stat().st_size
         if file_size == 0:
             return 100.0
-        return (offset / file_size) * 100
+        percentage = (offset / file_size) * 100
+        # Clamp to valid range
+        return max(0.0, min(100.0, percentage))
     except Exception as e:
         logger.error(f"Failed to calculate percentage: {e}")
         return 0.0
@@ -362,19 +368,24 @@ def calculate_offset(percentage: float, file_path: str) -> int:
     Calculate byte offset from percentage.
 
     Args:
-        percentage: Percentage (0.0 - 100.0)
+        percentage: Percentage (0.0 - 100.0), clamped if out of range
         file_path: Path to the content file
 
     Returns:
-        Byte offset
+        Byte offset (clamped to valid range 0 to file_size)
     """
+    # Boundary check: clamp percentage to valid range
+    percentage = max(0.0, min(100.0, percentage))
+
     path = _resolve_content_path(file_path)
     if not path or not path.exists():
         return 0
 
     try:
         file_size = path.stat().st_size
-        return int((percentage / 100) * file_size)
+        offset = int((percentage / 100) * file_size)
+        # Clamp to valid range
+        return max(0, min(file_size, offset))
     except Exception as e:
         logger.error(f"Failed to calculate offset: {e}")
         return 0

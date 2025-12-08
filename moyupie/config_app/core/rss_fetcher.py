@@ -371,12 +371,15 @@ def fetch_and_save(url: str, output_path: str,
         return False, error_msg
 
 
-def get_feed_info(url: str) -> dict:
+def get_feed_info(url: str, timeout: int = 15) -> dict:
     """
     Get information about an RSS feed without fetching all content.
 
+    Security: Uses _safe_download to prevent SSRF attacks.
+
     Args:
         url: RSS feed URL
+        timeout: Request timeout in seconds (default 15)
 
     Returns:
         Dictionary with feed information
@@ -388,7 +391,12 @@ def get_feed_info(url: str) -> dict:
         return {'error': 'Invalid URL'}
 
     try:
-        feed = feedparser.parse(url)
+        # SECURITY FIX: Use _safe_download instead of letting feedparser fetch directly
+        # This ensures SSRF protection (private IP blocking, redirect validation)
+        raw_bytes = _safe_download(url, timeout)
+
+        # Parse downloaded content
+        feed = feedparser.parse(raw_bytes)
 
         info = {
             'url': url,
@@ -406,6 +414,9 @@ def get_feed_info(url: str) -> dict:
 
         return info
 
+    except ValueError as e:
+        # Security errors from _safe_download
+        return {'error': f'Blocked: {e}'}
     except Exception as e:
         return {'error': str(e)}
 
