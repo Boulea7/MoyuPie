@@ -10,7 +10,7 @@ local M = {}
 
 -- Maximum UTF-8 bytes per character
 local MAX_UTF8_BACKTRACK = 6
-local DEFAULT_CHUNK_SIZE = 1000
+local DEFAULT_CHUNK_SIZE = 3000  -- PERF-002: Increased from 1000 to reduce I/O operations
 
 --- Check if byte is UTF-8 continuation byte (10xxxxxx)
 local function is_utf8_continuation(byte)
