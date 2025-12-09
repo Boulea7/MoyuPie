@@ -205,9 +205,9 @@ local function query_text(char_length)
 
     -- Check if finished
     if dual_source_mgr:is_finished() then
-        -- Try to reinitialize from config
-        local config = config_io.read_config()
-        local progress = config_io.read_progress()
+        -- Try to reinitialize from config (use cached version for performance)
+        local config = config_io.read_config_cached()
+        local progress = config_io.read_progress_cached()
         if config then
             dual_source_mgr:init(config, progress)
         end
@@ -367,11 +367,11 @@ function M.processor(key_event, env)
             local new_mode = dual_source_mgr:toggle_mode()
             logger.info("Mode switched to: %s", new_mode)
 
-            -- Update config for persistence
-            local config = config_io.read_config()
+            -- Update config for persistence (use cached version)
+            local config = config_io.read_config_cached()
             if config then
                 config.mode = new_mode
-                config_io.write_config(config)
+                config_io.write_config(config)  -- write_config will auto-invalidate cache
             end
 
             -- Clear cache (both data and order list)

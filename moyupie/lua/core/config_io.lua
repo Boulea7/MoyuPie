@@ -4,12 +4,74 @@
 -- ============================================================
 
 local platform = require("moyupie.lua.core.platform")
+local logger = require("moyupie.lua.utils.logger")
 
 local M = {}
 
 -- File names
 local CONFIG_FILE = "config.txt"
 local PROGRESS_FILE = "progress.dat"
+
+-- ============================================================
+-- Cache system for performance optimization (PERF-001)
+-- Uses file size as mtime proxy due to librime-lua sandbox
+-- ============================================================
+
+-- Cache storage structure:
+-- {
+--   config = {data = {...}, size = 1234},
+--   progress = {data = {...}, size = 567}
+-- }
+local file_cache = {
+    config = nil,
+    progress = nil
+}
+
+--- Get file size (proxy for mtime in librime-lua sandbox)
+-- @param path string File path
+-- @return number|nil File size in bytes, nil if error
+local function get_file_size(path)
+    if not path then
+        return nil
+    end
+
+    local f = io.open(path, "r")
+    if not f then
+        return nil
+    end
+
+    local size = f:seek("end")
+    f:close()
+
+    return size
+end
+
+--- Check if cached data is valid
+-- @param cache_entry table Cache entry with {data, size} fields
+-- @param current_size number Current file size
+-- @return boolean True if cache is valid
+local function is_cache_valid(cache_entry, current_size)
+    if not cache_entry then
+        return false
+    end
+
+    if not cache_entry.data or not cache_entry.size then
+        return false
+    end
+
+    -- Cache valid if file size unchanged
+    return cache_entry.size == current_size
+end
+
+--- Invalidate all caches (called on write operations)
+local function invalidate_caches()
+    file_cache.config = nil
+    file_cache.progress = nil
+end
+
+-- ============================================================
+-- Atomic File Operations
+-- ============================================================
 
 --- Atomic file write using temp file + rename
 -- Ensures crash safety: either complete write or no change
@@ -211,7 +273,14 @@ function M.write_config(config)
         config.rss_url or ""
     )
 
-    return M.atomic_write(path, content)
+    local write_ok = M.atomic_write(path, content)
+
+    -- PERF-001: Invalidate cache on successful write
+    if write_ok then
+        invalidate_caches()
+    end
+
+    return write_ok
 end
 
 --- Read progress file
@@ -303,7 +372,14 @@ function M.write_progress(progress)
     table.insert(lines, string.format("last_update=%s", os.date("%Y-%m-%dT%H:%M:%S")))
 
     local content = table.concat(lines, "\n") .. "\n"
-    return M.atomic_write(path, content)
+    local write_ok = M.atomic_write(path, content)
+
+    -- PERF-001: Invalidate cache on successful write
+    if write_ok then
+        invalidate_caches()
+    end
+
+    return write_ok
 end
 
 --- Get effective offset (progress takes precedence over config)
@@ -332,6 +408,84 @@ end
 -- @return string|nil Progress file path
 function M.get_progress_file_path()
     return platform.get_config_path(PROGRESS_FILE)
+end
+
+-- ============================================================
+-- Cached Read Operations (PERF-001 Optimization)
+-- ============================================================
+
+--- Read configuration file with caching (PERF-001 optimization)
+-- Uses file size as mtime proxy for cache invalidation
+-- @return table|nil Configuration table
+function M.read_config_cached()
+    local path = platform.get_config_path(CONFIG_FILE)
+    if not path then
+        return nil
+    end
+
+    -- Get current file size
+    local current_size = get_file_size(path)
+    if not current_size then
+        -- File doesn't exist
+        return nil
+    end
+
+    -- Check cache validity
+    if is_cache_valid(file_cache.config, current_size) then
+        logger.debug("Config cache hit (size=%d)", current_size)
+        return file_cache.config.data
+    end
+
+    -- Cache miss or invalid - read from file
+    logger.debug("Config cache miss, reloading (size=%d)", current_size)
+    local config = M.read_config()
+
+    if config then
+        -- Update cache
+        file_cache.config = {
+            data = config,
+            size = current_size
+        }
+    end
+
+    return config
+end
+
+--- Read progress file with caching (PERF-001 optimization)
+-- Uses file size as mtime proxy for cache invalidation
+-- @return table|nil Progress table
+function M.read_progress_cached()
+    local path = platform.get_config_path(PROGRESS_FILE)
+    if not path then
+        return nil
+    end
+
+    -- Get current file size
+    local current_size = get_file_size(path)
+    if not current_size then
+        -- File doesn't exist - return empty progress
+        return nil
+    end
+
+    -- Check cache validity
+    if is_cache_valid(file_cache.progress, current_size) then
+        logger.debug("Progress cache hit (size=%d)", current_size)
+        return file_cache.progress.data
+    end
+
+    -- Cache miss or invalid - read from file
+    logger.debug("Progress cache miss, reloading (size=%d)", current_size)
+    local progress = M.read_progress()
+
+    if progress then
+        -- Update cache
+        file_cache.progress = {
+            data = progress,
+            size = current_size
+        }
+    end
+
+    return progress
 end
 
 return M
