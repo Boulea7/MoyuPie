@@ -6,7 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [1.7.0-alpha] - 2025-12-10 (Phase 1 + Phase 2)
+## [1.7.0-alpha] - 2025-12-10 (Phase 1-3)
+
+### Added (Phase 1)
+- **Jump Navigation Feature**:
+  - New `jump.lua` module for quick navigation (~217 lines)
+  - `Ctrl+Shift+J`: Jump forward by configurable distance
+  - `Ctrl+Shift+K`: Jump backward (rewind) by configurable distance
+  - Default jump distance: 1000 bytes (configurable)
+  - Integrated into main processor with hotkey support
+  - Progress preservation during jumps (maintains all fields)
+
+### Added (Phase 3)
+- **F107: iCloud Drive Synchronization** (MVP):
+  - New `cloud_sync/` module with 3 files (~650 lines total)
+  - `icloud_watcher.py`: File system monitoring with watchdog (~200 lines)
+  - `sync_manager.py`: Bidirectional sync logic (~240 lines)
+  - `conflict_resolver.py`: Conflict resolution strategies (~140 lines)
+  - Features:
+    - Automatic file monitoring (sources.json, progress.dat)
+    - Last-Writer-Wins strategy for sources metadata
+    - Max Progress strategy for reading progress
+    - 1-second debounce for file events
+    - Whitelist-based file filtering (security)
+    - Atomic writes for all operations
+  - iCloud directory: `~/Library/Mobile Documents/com~apple~CloudDocs/MoyuPie/`
+  - Dependency: `watchdog>=3.0.0`
 
 ### Added (Phase 1)
 - **Jump Navigation Feature**:
