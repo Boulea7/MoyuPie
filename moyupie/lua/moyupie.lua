@@ -1,9 +1,10 @@
 -- ============================================================
--- MoyuPie - RIME Filter & Processor Entry Module (v1.5.0)
+-- MoyuPie - RIME Filter & Processor Entry Module (v1.7.0)
 -- Integrates dual-source camouflage, backspace reread, mode switch
 -- Adds customizable hotkeys (F108), reading log (F202)
 -- Adds multi-source management (F105) and punctuation matching (F106)
 -- Adds hotkey source switching (F109)
+-- Adds jump navigation (v1.7.0)
 -- ============================================================
 
 local platform = require("moyupie.lua.core.platform")
@@ -14,6 +15,7 @@ local camouflage = require("moyupie.lua.features.camouflage")
 local backspace = require("moyupie.lua.features.backspace")
 local mode_switcher = require("moyupie.lua.features.mode_switcher")
 local source_switcher = require("moyupie.lua.features.source_switcher")
+local jump = require("moyupie.lua.features.jump")  -- v1.7.0
 
 local M = {}
 
@@ -138,7 +140,7 @@ function M.init(env)
         level = logger.LEVEL.DEBUG
     })
 
-    logger.info("MoyuPie v1.5.0 initializing...")
+    logger.info("MoyuPie v1.7.0 initializing...")
 
     -- Read configuration
     local config = config_io.read_config()
@@ -154,7 +156,10 @@ function M.init(env)
             mode_switch_key = "Control+Shift+d",
             reread_key = "BackSpace",
             log_enabled = false,
-            log_file = ""
+            log_file = "",
+            jump_forward_key = "Control+Shift+j",  -- v1.7.0
+            jump_backward_key = "Control+Shift+k", -- v1.7.0
+            jump_distance = 1000                    -- v1.7.0
         }
     end
 
@@ -182,6 +187,14 @@ function M.init(env)
     backspace.set_hotkey(config.reread_key)
     logger.info("Hotkeys configured: mode_switch=%s, reread=%s",
         mode_switcher.get_hotkey(), backspace.get_hotkey())
+
+    -- v1.7.0: Initialize jump processor
+    jump.init(dual_source_mgr, config)
+    -- JUMP-004 FIX: Use jump module's keys for logging
+    logger.info("Jump processor initialized: forward=%s, backward=%s, distance=%d",
+        jump.jump_forward_key,
+        jump.jump_backward_key,
+        jump.jump_distance)
 
     -- F202: Initialize reading log
     if config.log_enabled and config.log_file and config.log_file ~= "" then
@@ -536,6 +549,45 @@ function M.processor(key_event, env)
             end
         else
             logger.debug("Not enough sources for switching (count=%d)", source_switcher.get_source_count())
+        end
+    end
+
+    -- v1.7.0: Check jump forward/backward hotkeys
+    if hotkey_config.matches(key_repr, jump.jump_forward_key) then
+        local success = jump.jump_forward()
+        if success then
+            logger.info("Jump forward triggered (distance: %d bytes)", jump.jump_distance)
+
+            -- Clear cache to show new content
+            query_cache = {}
+            cache_keys_order = {}
+
+            -- Refresh UI
+            local context = env.engine.context
+            if context then
+                context:refresh_non_confirmed_composition()
+            end
+
+            return kAccepted
+        end
+    end
+
+    if hotkey_config.matches(key_repr, jump.jump_backward_key) then
+        local success = jump.jump_backward()
+        if success then
+            logger.info("Jump backward triggered (distance: %d bytes)", jump.jump_distance)
+
+            -- Clear cache to show new content
+            query_cache = {}
+            cache_keys_order = {}
+
+            -- Refresh UI
+            local context = env.engine.context
+            if context then
+                context:refresh_non_confirmed_composition()
+            end
+
+            return kAccepted
         end
     end
 

@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.7.0-alpha] - 2025-12-10 (Phase 1)
+
+### Added
+- **Jump Navigation Feature**:
+  - New `jump.lua` module for quick navigation (~200 lines)
+  - `Ctrl+Shift+J`: Jump forward by configurable distance
+  - `Ctrl+Shift+K`: Jump backward (rewind) by configurable distance
+  - Default jump distance: 1000 bytes (configurable)
+  - Integrated into main processor with hotkey support
+  - Progress preservation during jumps (maintains output_offset and last_read_* fields)
+
+### Fixed
+- **JUMP-001** (Critical): Jump operations now preserve all progress fields
+  - Fixed: Progress save preserves `output_offset`, `output_utf8_offset`, `last_read_bytes`, `last_read_chars`
+  - Impact: Prevents disguise mode desync and reread history loss after jumps
+
+- **JUMP-002** (High): Jump distance parameter validation
+  - Added: Range validation (0-10000 bytes) with fallback to default
+  - Protection against negative or excessive jump values
+
+- **JUMP-003** (Medium): Jump hotkey validation
+  - Added: `hotkey_config.is_valid()` check after normalization
+  - Invalid hotkeys now logged as warnings with fallback to defaults
+
+- **JUMP-004** (Low): Jump initialization logging
+  - Fixed: Uses `jump.jump_forward_key` instead of non-existent `M.jump_forward_key`
+
+### Changed
+- Config file format: Extended from 14 lines to 17 lines
+  - Line 15: `jump_forward_key` (default: "Control+Shift+j")
+  - Line 16: `jump_backward_key` (default: "Control+Shift+k")
+  - Line 17: `jump_distance` (default: 1000)
+- Python config_manager: Updated `CONFIG_LINE_COUNT` from 14 to 17
+- Lua module version: v1.5.0 → v1.7.0 (moyupie.lua)
+- Backward compatibility: Old 14-line configs auto-extended with jump defaults
+
+### Technical Notes
+- Jump operations clear candidate cache to show new content immediately
+- UI refresh triggered via `context:refresh_non_confirmed_composition()`
+- File boundary checks prevent offset overflow
+- Codex review: 4 issues identified and fixed (1 Critical, 1 High, 1 Medium, 1 Low)
+
+---
+
 ## [1.6.0] - 2025-12-10
 
 ### Added

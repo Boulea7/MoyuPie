@@ -3,10 +3,11 @@ MoyuPie - Configuration Manager Module
 Manages reading and writing configuration files compatible with Lua side
 
 Configuration Architecture:
-- config.txt: Current active source config (14-line format, read by Lua)
+- config.txt: Current active source config (17-line format, read by Lua)
 - sources.json: All content sources metadata (managed by Python, v1.4.0+)
 
 v1.5.0: Extended to 14-line format for F109 (source switching hotkey)
+v1.7.0: Extended to 17-line format for jump navigation
 """
 
 import os
@@ -35,8 +36,13 @@ SOURCES_FILE_NAME = "sources.json"  # v1.4.0+
 # Default hotkey for source switching (F109, v1.5.0+)
 DEFAULT_SWITCH_SOURCE_KEY = "Control+n"
 
-# Config file line count (v1.5.0: extended from 12 to 14)
-CONFIG_LINE_COUNT = 14
+# Default hotkeys for jump navigation (v1.7.0+)
+DEFAULT_JUMP_FORWARD_KEY = "Control+Shift+j"
+DEFAULT_JUMP_BACKWARD_KEY = "Control+Shift+k"
+DEFAULT_JUMP_DISTANCE = 1000
+
+# Config file line count (v1.7.0: extended from 14 to 17 for jump feature)
+CONFIG_LINE_COUNT = 17
 
 
 def _atomic_replace(src_path: Path, dst_path: Path) -> bool:
@@ -909,7 +915,7 @@ def switch_source(source_id: str) -> bool:
     # Update config.txt FIRST (Lua side reads this)
     config_lines = read_full_config_lines()
     if config_lines is None:
-        # No existing config, create default 14-line config
+        # No existing config, create default 17-line config (v1.7.0)
         config_lines = [
             f"{source.progress}\n",      # Line 1: offset
             f"{source.path}\n",          # Line 2: content_file
@@ -922,22 +928,34 @@ def switch_source(source_id: str) -> bool:
             "0\n",                        # Line 9: log_enabled
             "\n",                         # Line 10: log_file
             f"{source.type}\n",           # Line 11: content_source_type
-            f"{source.path if source.type == 'rss' else ''}\n",  # Line 12: rss_url
+            f"{source.path if source.type in ('rss', 'webpage') else ''}\n",  # Line 12: rss_url (or webpage URL)
             f"{DEFAULT_SWITCH_SOURCE_KEY}\n",  # Line 13: switch_source_key (v1.5.0)
-            f"{source_order}\n"           # Line 14: source_order (v1.5.0)
+            f"{source_order}\n",          # Line 14: source_order (v1.5.0)
+            f"{DEFAULT_JUMP_FORWARD_KEY}\n",   # Line 15: jump_forward_key (v1.7.0)
+            f"{DEFAULT_JUMP_BACKWARD_KEY}\n",  # Line 16: jump_backward_key (v1.7.0)
+            f"{DEFAULT_JUMP_DISTANCE}\n"       # Line 17: jump_distance (v1.7.0)
         ]
     else:
         # Update only the source-specific fields, preserve others
         config_lines[0] = f"{source.progress}\n"  # Line 1: offset
         config_lines[1] = f"{source.path}\n"      # Line 2: content_file
         config_lines[10] = f"{source.type}\n"     # Line 11: content_source_type
-        config_lines[11] = f"{source.path if source.type == 'rss' else ''}\n"  # Line 12: rss_url
+        config_lines[11] = f"{source.path if source.type in ('rss', 'webpage') else ''}\n"  # Line 12: rss_url
         # Ensure Line 13 has default if empty
         if len(config_lines) > 12 and not config_lines[12].strip():
             config_lines[12] = f"{DEFAULT_SWITCH_SOURCE_KEY}\n"
         # Update Line 14: source_order
         if len(config_lines) > 13:
             config_lines[13] = f"{source_order}\n"
+        # Ensure Lines 15-17 exist (v1.7.0 backward compatibility)
+        while len(config_lines) < 17:
+            if len(config_lines) == 14:
+                config_lines.append(f"{DEFAULT_JUMP_FORWARD_KEY}\n")
+            elif len(config_lines) == 15:
+                config_lines.append(f"{DEFAULT_JUMP_BACKWARD_KEY}\n")
+            elif len(config_lines) == 16:
+                config_lines.append(f"{DEFAULT_JUMP_DISTANCE}\n")
+
 
     # Write config.txt first - if this fails, don't update sources.json
     if not write_full_config_lines(config_lines):

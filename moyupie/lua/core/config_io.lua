@@ -151,7 +151,7 @@ function M.atomic_write(path, content)
 end
 
 --- Read configuration file
--- Config file format (line-based, v1.5.0: 14 lines):
+-- Config file format (line-based, v1.7.0: 17 lines):
 --   Line 1: initial offset (number)
 --   Line 2: content file path / reading_file (string)
 --   Line 3: speed multiplier (number)
@@ -166,6 +166,9 @@ end
 --   Line 12: rss_url - RSS source URL (optional)
 --   Line 13: switch_source_key - hotkey for source switching (v1.5.0, default: Control+n)
 --   Line 14: source_order - comma-separated source IDs (v1.5.0)
+--   Line 15: jump_forward_key - hotkey for jumping forward (v1.7.0, default: Control+Shift+j)
+--   Line 16: jump_backward_key - hotkey for jumping backward (v1.7.0, default: Control+Shift+k)
+--   Line 17: jump_distance - distance in bytes to jump (v1.7.0, default: 1000)
 -- @return table|nil Configuration table
 function M.read_config()
     local path = platform.get_config_path(CONFIG_FILE)
@@ -256,12 +259,36 @@ function M.read_config()
     line = f:read("*l")
     config.source_order = line or ""
 
+    -- Line 15: jump forward hotkey (v1.7.0, optional, default: Control+Shift+j)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.jump_forward_key = line
+    else
+        config.jump_forward_key = "Control+Shift+j"
+    end
+
+    -- Line 16: jump backward hotkey (v1.7.0, optional, default: Control+Shift+k)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.jump_backward_key = line
+    else
+        config.jump_backward_key = "Control+Shift+k"
+    end
+
+    -- Line 17: jump distance in bytes (v1.7.0, optional, default: 1000)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.jump_distance = tonumber(line) or 1000
+    else
+        config.jump_distance = 1000
+    end
+
     f:close()
     return config
 end
 
 --- Write configuration file
--- @param config table Configuration with all fields (14 lines, v1.5.0)
+-- @param config table Configuration with all fields (17 lines, v1.7.0)
 -- @return boolean Success status
 function M.write_config(config)
     local path = platform.get_config_path(CONFIG_FILE)
@@ -272,7 +299,7 @@ function M.write_config(config)
     -- Ensure directory exists
     platform.ensure_dir(platform.get_moyupie_dir())
 
-    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%d\n%s\n%s\n%s\n%s\n%s\n",
+    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%d\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n",
         config.offset or 0,
         config.content_file or "",
         config.speed or 1,
@@ -285,8 +312,11 @@ function M.write_config(config)
         config.log_file or "",
         config.content_source_type or "txt",
         config.rss_url or "",
-        config.switch_source_key or "Control+n",  -- v1.5.0: Line 13
-        config.source_order or ""                  -- v1.5.0: Line 14
+        config.switch_source_key or "Control+n",    -- v1.5.0: Line 13
+        config.source_order or "",                   -- v1.5.0: Line 14
+        config.jump_forward_key or "Control+Shift+j",  -- v1.7.0: Line 15
+        config.jump_backward_key or "Control+Shift+k", -- v1.7.0: Line 16
+        tostring(config.jump_distance or 1000)         -- v1.7.0: Line 17
     )
 
     local write_ok = M.atomic_write(path, content)
