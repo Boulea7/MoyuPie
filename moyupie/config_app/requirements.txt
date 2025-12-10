@@ -2,3 +2,8 @@
 PySide6>=6.5.0
 chardet>=5.0.0
 feedparser>=6.0.10
+
+# Web content fetching (F203 - v1.6.0)
+beautifulsoup4>=4.12.0
+lxml>=4.9.0
+readability-lxml>=0.8.1  # Optional: for better article extraction

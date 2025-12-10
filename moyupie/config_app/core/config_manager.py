@@ -1,15 +1,28 @@
 """
 MoyuPie - Configuration Manager Module
 Manages reading and writing configuration files compatible with Lua side
+
+Configuration Architecture:
+- config.txt: Current active source config (14-line format, read by Lua)
+- sources.json: All content sources metadata (managed by Python, v1.4.0+)
+
+v1.5.0: Extended to 14-line format for F109 (source switching hotkey)
 """
 
 import os
+import sys
+import json
 import logging
+import uuid
 from pathlib import Path
-from typing import Optional
-from dataclasses import dataclass
+from typing import Optional, List, Dict
+from dataclasses import dataclass, asdict
+from datetime import datetime
 
 from .dropbox_handler import get_rime_user_dir
+
+# Platform detection
+IS_WINDOWS = sys.platform == 'win32'
 
 logger = logging.getLogger(__name__)
 
@@ -17,11 +30,85 @@ logger = logging.getLogger(__name__)
 CONFIG_DIR_NAME = ".moyupie"
 CONFIG_FILE_NAME = "config.txt"
 PROGRESS_FILE_NAME = "progress.dat"
+SOURCES_FILE_NAME = "sources.json"  # v1.4.0+
+
+# Default hotkey for source switching (F109, v1.5.0+)
+DEFAULT_SWITCH_SOURCE_KEY = "Control+n"
+
+# Config file line count (v1.5.0: extended from 12 to 14)
+CONFIG_LINE_COUNT = 14
+
+
+def _atomic_replace(src_path: Path, dst_path: Path) -> bool:
+    """
+    Atomically replace dst_path with src_path content.
+
+    On Unix: Uses os.replace() which is atomic.
+    On Windows: Uses backup + rename pattern since os.replace() may fail
+    when target exists in some scenarios.
+
+    Args:
+        src_path: Source (temp) file path
+        dst_path: Destination (target) file path
+
+    Returns:
+        True if successful, False on error
+    """
+    if IS_WINDOWS:
+        # Windows: use backup mechanism for safety
+        backup_path = dst_path.with_suffix(dst_path.suffix + '.bak')
+
+        try:
+            # Remove old backup if exists
+            if backup_path.exists():
+                backup_path.unlink()
+
+            # Backup original file (if exists)
+            if dst_path.exists():
+                dst_path.rename(backup_path)
+
+            # Rename temp to target
+            src_path.rename(dst_path)
+
+            # Clean up backup on success
+            if backup_path.exists():
+                backup_path.unlink()
+
+            return True
+
+        except Exception as e:
+            logger.error(f"Windows atomic replace failed: {e}")
+            # Restore backup on failure
+            try:
+                if backup_path.exists() and not dst_path.exists():
+                    backup_path.rename(dst_path)
+            except Exception:
+                pass
+            # Clean up temp file
+            try:
+                if src_path.exists():
+                    src_path.unlink()
+            except Exception:
+                pass
+            return False
+    else:
+        # Unix: atomic rename (os.replace is atomic on POSIX)
+        try:
+            src_path.replace(dst_path)
+            return True
+        except Exception as e:
+            logger.error(f"Atomic replace failed: {e}")
+            try:
+                if src_path.exists():
+                    src_path.unlink()
+            except Exception:
+                pass
+            return False
 
 
 @dataclass
 class MoyuPieConfig:
-    """Configuration data structure"""
+    """Configuration data structure (Legacy 3-line format)"""
     offset: int = 0
     content_file: str = ""
     speed: float = 1.0
@@ -33,6 +120,32 @@ class MoyuPieProgress:
     offset: int = 0
     utf8_offset: int = 0
     last_update: str = ""
+
+
+@dataclass
+class ContentSource:
+    """Content source metadata (v1.4.0+)
+
+    Represents a single reading source (txt file or RSS feed).
+    Each source maintains independent progress tracking.
+    """
+    id: str  # UUID, unique identifier
+    type: str  # "txt" or "rss"
+    name: str  # Display name (user-defined)
+    path: str  # File path (relative to RIME dir) or RSS URL
+    progress: int = 0  # Byte offset in source
+    utf8_offset: int = 0  # UTF-8 character offset
+    created_at: str = ""  # ISO format timestamp
+    last_read_at: str = ""  # ISO format timestamp
+
+    def to_dict(self) -> Dict:
+        """Convert to dictionary for JSON serialization"""
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(data: Dict) -> 'ContentSource':
+        """Create from dictionary"""
+        return ContentSource(**data)
 
 
 def get_config_dir() -> Path:
@@ -63,6 +176,16 @@ def get_progress_path() -> Path:
         Path to ~/.moyupie/progress.dat
     """
     return get_config_dir() / PROGRESS_FILE_NAME
+
+
+def get_sources_path() -> Path:
+    """
+    Get the sources metadata file path (v1.4.0+).
+
+    Returns:
+        Path to ~/.moyupie/sources.json
+    """
+    return get_config_dir() / SOURCES_FILE_NAME
 
 
 def _resolve_content_path(file_path: str) -> Optional[Path]:
@@ -207,8 +330,9 @@ def write_config(config: MoyuPieConfig) -> bool:
             f.flush()
             os.fsync(f.fileno())
 
-        # Atomic rename
-        tmp_path.replace(config_path)
+        # Atomic rename (Windows-compatible)
+        if not _atomic_replace(tmp_path, config_path):
+            return False
 
         logger.info(f"Config saved: offset={config.offset}, file={config.content_file}, speed={config.speed}")
         return True
@@ -427,3 +551,475 @@ def get_config_info() -> dict:
         }
 
     return info
+
+
+# ============================================================
+# Multi-Source Management (v1.4.0+)
+# ============================================================
+
+def read_full_config_lines() -> Optional[List[str]]:
+    """
+    Read config.txt as raw lines (14-line format used by Lua side).
+
+    Config.txt format (14 lines, v1.5.0):
+        Line 1:  offset (reading source byte offset)
+        Line 2:  content_file (current reading source path)
+        Line 3:  speed
+        Line 4:  mode (normal/disguise)
+        Line 5:  output_file
+        Line 6:  output_offset
+        Line 7:  mode_switch_key
+        Line 8:  reread_key
+        Line 9:  log_enabled (0/1)
+        Line 10: log_file
+        Line 11: content_source_type (txt/rss)
+        Line 12: rss_url
+        Line 13: switch_source_key (v1.5.0, e.g., "Control+n")
+        Line 14: source_order (v1.5.0, comma-separated source IDs)
+
+    Returns:
+        List of config lines, or None if file doesn't exist
+    """
+    config_path = get_config_path()
+    if not config_path.exists():
+        return None
+
+    try:
+        with open(config_path, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+        # Ensure exactly CONFIG_LINE_COUNT lines
+        while len(lines) < CONFIG_LINE_COUNT:
+            lines.append("\n")
+        return lines[:CONFIG_LINE_COUNT]  # Trim to CONFIG_LINE_COUNT lines
+    except Exception as e:
+        logger.error(f"Failed to read full config: {e}")
+        return None
+
+
+def write_full_config_lines(lines: List[str]) -> bool:
+    """
+    Write config.txt as raw lines (14-line format) using atomic write.
+
+    Args:
+        lines: List of CONFIG_LINE_COUNT config lines
+
+    Returns:
+        True if successful
+    """
+    if len(lines) != CONFIG_LINE_COUNT:
+        logger.error(f"Invalid config lines count: {len(lines)}, expected {CONFIG_LINE_COUNT}")
+        return False
+
+    config_path = get_config_path()
+    tmp_path = config_path.with_suffix('.tmp')
+
+    try:
+        ensure_config_dir()
+
+        # Write to temp file with fsync for durability
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            for line in lines:
+                f.write(line if line.endswith('\n') else line + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+
+        # Atomic rename (Windows-compatible)
+        if not _atomic_replace(tmp_path, config_path):
+            return False
+
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to write full config: {e}")
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+        return False
+
+
+def read_sources() -> tuple[List[ContentSource], Optional[str]]:
+    """
+    Read all content sources from sources.json.
+
+    Returns:
+        Tuple of (source_list, active_source_id)
+        Returns ([], None) if file doesn't exist
+    """
+    sources_path = get_sources_path()
+    if not sources_path.exists():
+        logger.debug("sources.json not found")
+        return [], None
+
+    try:
+        with open(sources_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+
+        sources = [ContentSource.from_dict(s) for s in data.get('sources', [])]
+        active_id = data.get('active_source_id')
+
+        logger.debug(f"Loaded {len(sources)} sources, active: {active_id}")
+        return sources, active_id
+
+    except Exception as e:
+        logger.error(f"Failed to read sources: {e}")
+        return [], None
+
+
+def write_sources(sources: List[ContentSource], active_source_id: Optional[str] = None) -> bool:
+    """
+    Write all content sources to sources.json using atomic write.
+
+    Args:
+        sources: List of ContentSource objects
+        active_source_id: ID of the active source (optional)
+
+    Returns:
+        True if successful
+    """
+    if not ensure_config_dir():
+        return False
+
+    sources_path = get_sources_path()
+    tmp_path = sources_path.with_suffix('.tmp')
+
+    try:
+        data = {
+            'version': '1.4.0',
+            'sources': [s.to_dict() for s in sources],
+            'active_source_id': active_source_id
+        }
+
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+
+        # Atomic rename (Windows-compatible)
+        if not _atomic_replace(tmp_path, sources_path):
+            return False
+
+        logger.info(f"Sources saved: {len(sources)} total, active: {active_source_id}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to write sources: {e}")
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+        return False
+
+
+def add_source(name: str, source_type: str, path: str) -> Optional[str]:
+    """
+    Add a new content source.
+
+    Args:
+        name: Display name for the source
+        source_type: "txt", "rss", or "webpage" (v1.6.0)
+        path: File path (relative to RIME dir) or RSS/Webpage URL
+
+    Returns:
+        Source ID (UUID) if successful, None on error
+    """
+    if source_type not in ('txt', 'rss', 'webpage'):
+        logger.error(f"Invalid source type: {source_type}")
+        return None
+
+    sources, active_id = read_sources()
+
+    # Generate unique UUID (handle manual edits with duplicate IDs)
+    existing_ids = {s.id for s in sources}
+    source_id = str(uuid.uuid4())
+
+    # Retry if collision detected (extremely rare, but defensive)
+    retries = 0
+    while source_id in existing_ids and retries < 10:
+        source_id = str(uuid.uuid4())
+        retries += 1
+
+    if source_id in existing_ids:
+        logger.error("Failed to generate unique UUID after 10 retries")
+        return None
+
+    now = datetime.now().isoformat()
+
+    new_source = ContentSource(
+        id=source_id,
+        type=source_type,
+        name=name,
+        path=path,
+        progress=0,
+        utf8_offset=0,
+        created_at=now,
+        last_read_at=now
+    )
+
+    sources.append(new_source)
+
+    # If this is the first source, make it active
+    if not active_id:
+        active_id = source_id
+
+    if write_sources(sources, active_id):
+        logger.info(f"Added source: {name} ({source_type}) -> {source_id}")
+        return source_id
+    return None
+
+
+def remove_source(source_id: str) -> bool:
+    """
+    Remove a content source.
+
+    Args:
+        source_id: ID of the source to remove
+
+    Returns:
+        True if successful
+    """
+    sources, active_id = read_sources()
+
+    # Find and remove the source
+    original_count = len(sources)
+    sources = [s for s in sources if s.id != source_id]
+
+    if len(sources) == original_count:
+        logger.warning(f"Source not found: {source_id}")
+        return False
+
+    # If removed source was active, clear active_id or set to first available
+    if active_id == source_id:
+        active_id = sources[0].id if sources else None
+        logger.info(f"Removed active source, new active: {active_id}")
+
+    success = write_sources(sources, active_id)
+    if success:
+        logger.info(f"Removed source: {source_id}")
+    return success
+
+
+def update_source(source_id: str, **kwargs) -> bool:
+    """
+    Update a content source's metadata.
+
+    Security: 'path' field is NOT updatable through this interface
+    to prevent path traversal attacks. To change source path,
+    delete and re-add the source.
+
+    Args:
+        source_id: ID of the source to update
+        **kwargs: Fields to update (name, progress, utf8_offset, last_read_at)
+
+    Returns:
+        True if successful
+    """
+    sources, active_id = read_sources()
+
+    # Find the source
+    source = next((s for s in sources if s.id == source_id), None)
+    if not source:
+        logger.warning(f"Source not found: {source_id}")
+        return False
+
+    # Security: path is NOT allowed to be updated to prevent traversal attacks
+    # Only allow safe metadata fields
+    allowed_fields = {'name', 'progress', 'utf8_offset', 'last_read_at'}
+    if 'path' in kwargs:
+        logger.warning("SECURITY: Attempt to update 'path' blocked. Delete and re-add source instead.")
+
+    for key, value in kwargs.items():
+        if key in allowed_fields:
+            setattr(source, key, value)
+
+    success = write_sources(sources, active_id)
+    if success:
+        logger.info(f"Updated source: {source_id}")
+    return success
+
+
+def get_source(source_id: str) -> Optional[ContentSource]:
+    """
+    Get a specific content source by ID.
+
+    Args:
+        source_id: Source ID
+
+    Returns:
+        ContentSource object, or None if not found
+    """
+    sources, _ = read_sources()
+    return next((s for s in sources if s.id == source_id), None)
+
+
+def list_sources() -> List[ContentSource]:
+    """
+    List all content sources.
+
+    Returns:
+        List of ContentSource objects
+    """
+    sources, _ = read_sources()
+    return sources
+
+
+def get_active_source() -> Optional[ContentSource]:
+    """
+    Get the currently active content source.
+
+    Returns:
+        ContentSource object, or None if no active source
+    """
+    sources, active_id = read_sources()
+    if not active_id:
+        return None
+    return next((s for s in sources if s.id == active_id), None)
+
+
+def switch_source(source_id: str) -> bool:
+    """
+    Switch to a different content source.
+
+    This updates both sources.json (active_source_id) and config.txt (for Lua side).
+    Preserves all other config.txt fields (speed, mode, hotkeys, etc.).
+    v1.5.0: Extended to 14-line format with source_order for F109.
+
+    Write order: config.txt first, then sources.json to ensure consistency.
+    If config.txt fails, sources.json remains unchanged.
+
+    Args:
+        source_id: ID of the source to switch to
+
+    Returns:
+        True if successful
+    """
+    sources, old_active_id = read_sources()
+
+    # Find the target source
+    source = next((s for s in sources if s.id == source_id), None)
+    if not source:
+        logger.error(f"Source not found: {source_id}")
+        return False
+
+    # Generate source order string for Lua side (F109)
+    source_order = ",".join(s.id for s in sources)
+
+    # Update config.txt FIRST (Lua side reads this)
+    config_lines = read_full_config_lines()
+    if config_lines is None:
+        # No existing config, create default 14-line config
+        config_lines = [
+            f"{source.progress}\n",      # Line 1: offset
+            f"{source.path}\n",          # Line 2: content_file
+            "1.0\n",                      # Line 3: speed
+            "normal\n",                   # Line 4: mode
+            "\n",                         # Line 5: output_file
+            "0\n",                        # Line 6: output_offset
+            "Control+Shift+d\n",          # Line 7: mode_switch_key
+            "BackSpace\n",                # Line 8: reread_key
+            "0\n",                        # Line 9: log_enabled
+            "\n",                         # Line 10: log_file
+            f"{source.type}\n",           # Line 11: content_source_type
+            f"{source.path if source.type == 'rss' else ''}\n",  # Line 12: rss_url
+            f"{DEFAULT_SWITCH_SOURCE_KEY}\n",  # Line 13: switch_source_key (v1.5.0)
+            f"{source_order}\n"           # Line 14: source_order (v1.5.0)
+        ]
+    else:
+        # Update only the source-specific fields, preserve others
+        config_lines[0] = f"{source.progress}\n"  # Line 1: offset
+        config_lines[1] = f"{source.path}\n"      # Line 2: content_file
+        config_lines[10] = f"{source.type}\n"     # Line 11: content_source_type
+        config_lines[11] = f"{source.path if source.type == 'rss' else ''}\n"  # Line 12: rss_url
+        # Ensure Line 13 has default if empty
+        if len(config_lines) > 12 and not config_lines[12].strip():
+            config_lines[12] = f"{DEFAULT_SWITCH_SOURCE_KEY}\n"
+        # Update Line 14: source_order
+        if len(config_lines) > 13:
+            config_lines[13] = f"{source_order}\n"
+
+    # Write config.txt first - if this fails, don't update sources.json
+    if not write_full_config_lines(config_lines):
+        logger.error("Failed to write config.txt, aborting source switch")
+        return False
+
+    # Now update sources.json with new active_source_id
+    if not write_sources(sources, source_id):
+        # Config.txt already updated but sources.json failed
+        # Try to rollback config.txt to old state
+        logger.error("Failed to update sources.json after config.txt write")
+        # Best effort: don't rollback as config.txt change is less critical
+        return False
+
+    # Update last_read_at
+    source.last_read_at = datetime.now().isoformat()
+    if not write_sources(sources, source_id):
+        # Non-critical failure, just log
+        logger.warning("Failed to update last_read_at timestamp")
+
+    logger.info(f"Switched to source: {source.name} ({source_id})")
+    return True
+
+
+def migrate_legacy_config() -> bool:
+    """
+    Migrate legacy config.txt to new multi-source format.
+
+    Reads existing config.txt (3-line or 12-line format) and creates
+    a default source in sources.json if it doesn't exist.
+    Preserves reading progress to avoid data loss.
+
+    Returns:
+        True if migration performed or not needed
+    """
+    sources_path = get_sources_path()
+    if sources_path.exists():
+        logger.debug("sources.json already exists, no migration needed")
+        return True
+
+    # Read legacy config (basic 3-line format)
+    config = read_config()
+    if not config or not config.content_file:
+        logger.debug("No legacy config to migrate")
+        return True
+
+    # Try to read full 12-line format to get accurate progress
+    config_lines = read_full_config_lines()
+    legacy_progress = config.offset  # Default from 3-line format
+
+    if config_lines and len(config_lines) >= 1:
+        # Line 1 contains the most recent offset (may differ from line 3 in 12-line format)
+        try:
+            legacy_progress = int(config_lines[0].strip())
+        except (ValueError, IndexError):
+            pass
+
+    # Read progress.dat if exists (takes precedence)
+    progress = read_progress()
+    if progress and progress.offset > 0:
+        legacy_progress = progress.offset
+
+    # Create default source from legacy config
+    source_id = str(uuid.uuid4())
+    now = datetime.now().isoformat()
+
+    # Extract filename as default name
+    name = Path(config.content_file).stem or "Default Source"
+
+    default_source = ContentSource(
+        id=source_id,
+        type="txt",  # Assume txt for legacy config
+        name=name,
+        path=config.content_file,
+        progress=legacy_progress,  # Preserve reading progress
+        utf8_offset=0,
+        created_at=now,
+        last_read_at=now
+    )
+
+    success = write_sources([default_source], source_id)
+    if success:
+        logger.info(f"Migrated legacy config to source: {name} (progress={legacy_progress})")
+    return success
+

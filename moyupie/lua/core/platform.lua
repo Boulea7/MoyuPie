@@ -131,6 +131,62 @@ function M.file_exists(path)
     return false
 end
 
+--- Normalize a file path for consistent comparison
+-- Unifies path separators, removes trailing slashes, resolves . and ..
+-- @param path string Path to normalize
+-- @return string|nil Normalized path, or nil if path is invalid/unsafe
+function M.normalize_path(path)
+    if not path or path == "" then
+        return nil
+    end
+
+    -- Convert all separators to the platform's separator
+    local normalized = path:gsub("[/\\]", M.PATH_SEP)
+
+    -- Split path into components
+    local parts = {}
+    for part in normalized:gmatch("[^" .. (M.IS_WINDOWS and "\\" or "/") .. "]+") do
+        if part == ".." then
+            -- Go up one level, but don't go above root
+            if #parts > 0 and parts[#parts] ~= ".." then
+                table.remove(parts)
+            else
+                -- Path tries to escape root - unsafe
+                return nil
+            end
+        elseif part ~= "." and part ~= "" then
+            table.insert(parts, part)
+        end
+    end
+
+    -- Rebuild path
+    local result
+    if M.IS_WINDOWS then
+        -- Preserve drive letter if present (e.g., "C:")
+        if path:match("^%a:") then
+            result = path:sub(1, 2) .. M.PATH_SEP .. table.concat(parts, M.PATH_SEP)
+        else
+            result = table.concat(parts, M.PATH_SEP)
+        end
+        -- Windows: normalize to lowercase for comparison
+        result = result:lower()
+    else
+        -- Unix: preserve leading slash for absolute paths
+        if path:sub(1, 1) == "/" then
+            result = "/" .. table.concat(parts, M.PATH_SEP)
+        else
+            result = table.concat(parts, M.PATH_SEP)
+        end
+    end
+
+    -- Remove trailing separator (unless it's just the root)
+    if #result > 1 and result:sub(-1) == M.PATH_SEP then
+        result = result:sub(1, -2)
+    end
+
+    return result
+end
+
 --- Ensure directory exists (create if not)
 -- Note: This is a best-effort function, may fail silently
 -- Security: validates path to prevent command injection

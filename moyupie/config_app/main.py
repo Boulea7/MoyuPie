@@ -1,6 +1,9 @@
 """
 MoyuPie - Configuration Tool
 GUI application for configuring MoyuPie RIME extension
+
+v1.5.0: Multi-source management with F105-GUI
+v1.6.0: Added webpage sources (F203) and dark mode support
 """
 
 import sys
@@ -9,25 +12,19 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout,
-    QHBoxLayout, QLabel, QLineEdit, QDoubleSpinBox, QPushButton,
-    QFileDialog, QFormLayout, QMessageBox, QGroupBox, QProgressBar
+    QHBoxLayout, QLabel, QDoubleSpinBox, QPushButton,
+    QFormLayout, QMessageBox, QGroupBox, QProgressBar
 )
 from PySide6.QtCore import Qt
 
 from core.config_manager import (
     read_config, save_config, get_effective_offset,
     calculate_percentage, calculate_offset, get_config_path,
-    clear_progress
+    clear_progress, get_active_source, migrate_legacy_config
 )
-from core.dropbox_handler import (
-    copy_to_dropbox, get_dropbox_info, get_rime_user_dir,
-    get_dropbox_dir, ensure_dropbox_dir
-)
-from core.encoding_detector import detect_encoding, get_encoding_info
-from core.rss_fetcher import (
-    fetch_rss, fetch_and_save, is_valid_url, get_feed_info,
-    check_feedparser_available
-)
+from core.dropbox_handler import get_dropbox_info
+
+from widgets.source_list import SourceListWidget
 
 # Configure logging
 logging.basicConfig(
@@ -38,17 +35,33 @@ logger = logging.getLogger(__name__)
 
 
 class MoyuPieConfigApp(QMainWindow):
-    """Main configuration window for MoyuPie"""
+    """Main configuration window for MoyuPie
+
+    v1.5.0: Redesigned with multi-source management support (F105-GUI)
+    v1.6.0: Added dark mode support with theme switcher
+
+    Layout:
+    - Menu Bar: Theme switcher (View -> Theme)
+    - Content Sources: SourceListWidget for managing multiple sources
+    - Settings: Speed and progress controls for active source
+    - Info: Configuration paths and RIME directory
+    """
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("MoyuPie Configuration")
         self.setMinimumWidth(550)
-        self.setMinimumHeight(400)
+        self.setMinimumHeight(500)
 
         # Current state
         self.current_offset = 0
         self.current_file = ""
+
+        # Migrate legacy config if needed
+        migrate_legacy_config()
+
+        # v1.6.0: Initialize menu bar (must be before init_ui for proper theme application)
+        self.init_menu_bar()
 
         # Initialize UI
         self.init_ui()
@@ -65,60 +78,16 @@ class MoyuPieConfigApp(QMainWindow):
         layout.setSpacing(15)
         layout.setContentsMargins(20, 20, 20, 20)
 
-        # File selection group
-        file_group = QGroupBox("Content File")
-        file_layout = QVBoxLayout(file_group)
-
-        # File path input
-        file_input_layout = QHBoxLayout()
-        self.file_path_edit = QLineEdit()
-        self.file_path_edit.setPlaceholderText("Select a text file to read...")
-        self.file_path_edit.setReadOnly(True)
-
-        browse_button = QPushButton("Browse...")
-        browse_button.clicked.connect(self.browse_file)
-
-        file_input_layout.addWidget(self.file_path_edit)
-        file_input_layout.addWidget(browse_button)
-        file_layout.addLayout(file_input_layout)
-
-        # Encoding status
-        self.encoding_label = QLabel("Encoding: -")
-        self.encoding_label.setStyleSheet("color: gray; font-size: 11px;")
-        file_layout.addWidget(self.encoding_label)
-
-        layout.addWidget(file_group)
-
-        # RSS source group (F104)
-        rss_group = QGroupBox("RSS Source (Optional)")
-        rss_layout = QVBoxLayout(rss_group)
-
-        # RSS URL input
-        rss_input_layout = QHBoxLayout()
-        self.rss_url_edit = QLineEdit()
-        self.rss_url_edit.setPlaceholderText("Enter RSS feed URL (e.g., https://example.com/feed.xml)")
-
-        import_rss_button = QPushButton("Import RSS")
-        import_rss_button.clicked.connect(self.import_rss)
-
-        rss_input_layout.addWidget(self.rss_url_edit)
-        rss_input_layout.addWidget(import_rss_button)
-        rss_layout.addLayout(rss_input_layout)
-
-        # RSS status
-        self.rss_status_label = QLabel("Status: Ready")
-        self.rss_status_label.setStyleSheet("color: gray; font-size: 11px;")
-        rss_layout.addWidget(self.rss_status_label)
-
-        # Feedparser availability check
-        if not check_feedparser_available():
-            self.rss_status_label.setText("Warning: feedparser not installed. Run: pip install feedparser")
-            self.rss_status_label.setStyleSheet("color: orange; font-size: 11px;")
-
-        layout.addWidget(rss_group)
+        # Content Sources Widget (F105-GUI)
+        self.source_widget = SourceListWidget()
+        self.source_widget.source_switched.connect(self._on_source_switched)
+        self.source_widget.source_added.connect(self._on_source_changed)
+        self.source_widget.source_removed.connect(self._on_source_changed)
+        self.source_widget.source_updated.connect(self._on_source_changed)
+        layout.addWidget(self.source_widget)
 
         # Settings group
-        settings_group = QGroupBox("Settings")
+        settings_group = QGroupBox("Active Source Settings")
         form_layout = QFormLayout(settings_group)
         form_layout.setSpacing(10)
 
@@ -130,6 +99,7 @@ class MoyuPieConfigApp(QMainWindow):
         self.speed_spinbox.setSingleStep(0.5)
         self.speed_spinbox.setDecimals(1)
         self.speed_spinbox.setSuffix("x")
+        self.speed_spinbox.setToolTip("Reading speed multiplier")
         form_layout.addRow("Speed:", self.speed_spinbox)
 
         # Progress percentage
@@ -141,9 +111,11 @@ class MoyuPieConfigApp(QMainWindow):
         self.percentage_spinbox.setDecimals(2)
         self.percentage_spinbox.setSuffix("%")
         self.percentage_spinbox.setSingleStep(0.1)
+        self.percentage_spinbox.setToolTip("Current reading progress")
 
         reset_button = QPushButton("Reset")
         reset_button.setMaximumWidth(60)
+        reset_button.setToolTip("Reset progress to 0%")
         reset_button.clicked.connect(self.reset_progress)
 
         progress_layout.addWidget(self.percentage_spinbox)
@@ -157,6 +129,7 @@ class MoyuPieConfigApp(QMainWindow):
         self.progress_bar.setMinimum(0)
         self.progress_bar.setMaximum(100)
         self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
         layout.addWidget(self.progress_bar)
 
         # Action buttons
@@ -165,6 +138,7 @@ class MoyuPieConfigApp(QMainWindow):
 
         save_button = QPushButton("Save Configuration")
         save_button.setMinimumWidth(150)
+        save_button.setToolTip("Save speed and progress settings")
         save_button.clicked.connect(self.save_config)
         button_layout.addWidget(save_button)
 
@@ -186,88 +160,148 @@ class MoyuPieConfigApp(QMainWindow):
         self.rime_info_label.setStyleSheet("color: gray; font-size: 10px;")
         info_layout.addWidget(self.rime_info_label)
 
+        # Version info
+        version_label = QLabel("MoyuPie v1.6.0")
+        version_label.setStyleSheet("color: gray; font-size: 10px;")
+        info_layout.addWidget(version_label)
+
         layout.addLayout(info_layout)
 
-    def browse_file(self):
-        """Open file dialog to select a text file"""
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select Text File",
-            str(Path.home()),
-            "Text Files (*.txt);;All Files (*.*)"
+    def init_menu_bar(self):
+        """Initialize menu bar with theme switcher (v1.6.0)"""
+        menubar = self.menuBar()
+
+        # View menu
+        view_menu = menubar.addMenu("View")
+
+        # Theme submenu
+        theme_menu = view_menu.addMenu("Theme")
+
+        from core.theme_manager import get_effective_theme, load_theme_settings
+
+        # Get current theme state
+        settings = load_theme_settings()
+        current_theme = settings.current_theme
+        effective_theme = get_effective_theme()
+
+        # Light theme action
+        light_action = theme_menu.addAction("Light")
+        light_action.setCheckable(True)
+        light_action.setChecked(current_theme == "light")
+        light_action.triggered.connect(lambda: self.switch_theme("light"))
+
+        # Dark theme action
+        dark_action = theme_menu.addAction("Dark")
+        dark_action.setCheckable(True)
+        dark_action.setChecked(current_theme == "dark")
+        dark_action.triggered.connect(lambda: self.switch_theme("dark"))
+
+        # Separator
+        theme_menu.addSeparator()
+
+        # System theme action
+        system_action = theme_menu.addAction("Follow System")
+        system_action.setCheckable(True)
+        system_action.setChecked(current_theme == "system")
+        system_action.triggered.connect(lambda: self.switch_theme("system"))
+
+        # Store actions for future updates
+        self.theme_actions = {
+            "light": light_action,
+            "dark": dark_action,
+            "system": system_action
+        }
+
+        logger.info(f"Menu bar initialized, current theme: {current_theme} (effective: {effective_theme})")
+
+    def switch_theme(self, theme: str):
+        """Switch application theme (v1.6.0)
+
+        Args:
+            theme: "light" | "dark" | "system"
+        """
+        from core.theme_manager import (
+            ThemeSettings, save_theme_settings,
+            get_effective_theme, apply_theme
         )
 
-        if not file_path:
-            return
-
-        # Get encoding info
-        encoding_info = get_encoding_info(file_path)
-        detected_encoding = encoding_info.get('detected_encoding', 'unknown')
-
-        # Update encoding label
-        if detected_encoding in ('utf-8', 'utf-8-sig', 'ascii'):
-            self.encoding_label.setText(f"Encoding: {detected_encoding} (no conversion needed)")
-            self.encoding_label.setStyleSheet("color: green; font-size: 11px;")
-        else:
-            self.encoding_label.setText(f"Encoding: {detected_encoding} (will convert to UTF-8)")
-            self.encoding_label.setStyleSheet("color: orange; font-size: 11px;")
-
-        # Copy to dropbox with encoding conversion
-        success, result = copy_to_dropbox(
-            file_path,
-            convert_encoding=True,
-            overwrite=True
+        # Save preference
+        settings = ThemeSettings(
+            current_theme=theme,
+            follow_system=(theme == "system")
         )
+        save_theme_settings(settings)
 
-        if success:
-            self.current_file = result  # relative path
-            self.file_path_edit.setText(f"{Path(file_path).name} -> {result}")
-            logger.info(f"File imported: {result}")
+        # Apply theme
+        effective_theme = get_effective_theme()
+        apply_theme(QApplication.instance(), effective_theme)
 
-            # Reset progress for new file
-            self.percentage_spinbox.setValue(0.0)
-            self.progress_bar.setValue(0)
-            self.current_offset = 0
-        else:
-            QMessageBox.warning(
-                self,
-                "Import Failed",
-                f"Failed to import file:\n{result}"
-            )
+        # Update menu checkmarks
+        for key, action in self.theme_actions.items():
+            action.setChecked(key == theme)
+
+        logger.info(f"Theme switched to: {theme} (effective: {effective_theme})")
+
+    def _on_source_switched(self, source_id: str):
+        """Handle source switch event"""
+        # Reload configuration for the new active source
+        self.load_config()
+
+    def _on_source_changed(self, *args):
+        """Handle source added/removed/updated event"""
+        # Reload configuration
+        self.load_config()
 
     def load_config(self):
-        """Load existing configuration"""
-        config = read_config()
-        if not config:
-            logger.info("No existing configuration found")
-            return
+        """Load existing configuration for active source"""
+        # Try to get active source first
+        active_source = get_active_source()
 
-        # Load values
-        self.current_file = config.content_file
-        self.speed_spinbox.setValue(config.speed)
+        if active_source:
+            self.current_file = active_source.path
 
-        if config.content_file:
-            self.file_path_edit.setText(config.content_file)
+            # M3 FIX: Always load speed from config.txt (global setting)
+            config = read_config()
+            if config:
+                self.speed_spinbox.setValue(config.speed)
 
-        # Get effective offset (progress takes precedence)
-        byte_offset, _ = get_effective_offset()
-        self.current_offset = byte_offset
-
-        # Calculate percentage
-        if config.content_file:
-            percentage = calculate_percentage(byte_offset, config.content_file)
+            # Calculate percentage from source progress
+            percentage = calculate_percentage(active_source.progress, active_source.path)
             self.percentage_spinbox.setValue(percentage)
             self.progress_bar.setValue(int(percentage))
+            self.current_offset = active_source.progress
 
-        logger.info(f"Configuration loaded: file={config.content_file}, offset={byte_offset}")
+            logger.info(f"Loaded active source: {active_source.name}, progress={percentage:.1f}%")
+        else:
+            # Fall back to legacy config
+            config = read_config()
+            if not config:
+                logger.info("No existing configuration found")
+                return
+
+            # Load values
+            self.current_file = config.content_file
+            self.speed_spinbox.setValue(config.speed)
+
+            # Get effective offset (progress takes precedence)
+            byte_offset, _ = get_effective_offset()
+            self.current_offset = byte_offset
+
+            # Calculate percentage
+            if config.content_file:
+                percentage = calculate_percentage(byte_offset, config.content_file)
+                self.percentage_spinbox.setValue(percentage)
+                self.progress_bar.setValue(int(percentage))
+
+            logger.info(f"Loaded legacy config: file={config.content_file}, offset={byte_offset}")
 
     def save_config(self):
         """Save current configuration"""
         if not self.current_file:
             QMessageBox.warning(
                 self,
-                "No File Selected",
-                "Please select a text file first."
+                "No Source Selected",
+                "Please add and select a content source first."
             )
             return
 
@@ -276,7 +310,13 @@ class MoyuPieConfigApp(QMainWindow):
         offset = calculate_offset(percentage, self.current_file)
         speed = self.speed_spinbox.value()
 
-        # Save configuration
+        # Update active source progress
+        active_source = get_active_source()
+        if active_source:
+            from core.config_manager import update_source
+            update_source(active_source.id, progress=offset)
+
+        # Save to config.txt
         success = save_config(
             content_file=self.current_file,
             speed=speed,
@@ -285,12 +325,17 @@ class MoyuPieConfigApp(QMainWindow):
 
         if success:
             self.current_offset = offset
+            self.progress_bar.setValue(int(percentage))
+
             QMessageBox.information(
                 self,
                 "Save Successful",
                 "Configuration saved.\nPlease redeploy RIME to apply changes."
             )
             logger.info(f"Configuration saved: file={self.current_file}, offset={offset}, speed={speed}")
+
+            # Refresh source list to show updated progress
+            self.source_widget.refresh_sources()
         else:
             QMessageBox.warning(
                 self,
@@ -312,108 +357,18 @@ class MoyuPieConfigApp(QMainWindow):
             self.percentage_spinbox.setValue(0.0)
             self.progress_bar.setValue(0)
             self.current_offset = 0
+
+            # Update active source progress
+            active_source = get_active_source()
+            if active_source:
+                from core.config_manager import update_source
+                update_source(active_source.id, progress=0, utf8_offset=0)
+
             clear_progress()
             logger.info("Progress reset to 0%")
 
-    def import_rss(self):
-        """Import content from RSS feed (F104)"""
-        url = self.rss_url_edit.text().strip()
-
-        if not url:
-            QMessageBox.warning(
-                self,
-                "No URL",
-                "Please enter an RSS feed URL."
-            )
-            return
-
-        if not is_valid_url(url):
-            QMessageBox.warning(
-                self,
-                "Invalid URL",
-                "Please enter a valid HTTP/HTTPS URL."
-            )
-            return
-
-        # Update status
-        self.rss_status_label.setText("Status: Fetching RSS feed...")
-        self.rss_status_label.setStyleSheet("color: blue; font-size: 11px;")
-        QApplication.processEvents()  # Force UI update
-
-        # Fetch RSS
-        success, content = fetch_rss(url, max_items=50)
-
-        if not success:
-            self.rss_status_label.setText(f"Error: {content}")
-            self.rss_status_label.setStyleSheet("color: red; font-size: 11px;")
-            QMessageBox.warning(
-                self,
-                "RSS Import Failed",
-                f"Failed to fetch RSS:\n{content}"
-            )
-            return
-
-        # Generate filename from URL
-        from urllib.parse import urlparse
-        import hashlib
-        parsed = urlparse(url)
-        domain = parsed.netloc.replace('.', '_')
-        url_hash = hashlib.md5(url.encode()).hexdigest()[:8]
-        filename = f"rss_{domain}_{url_hash}.txt"
-
-        # Save to dropbox
-        dropbox_path = ensure_dropbox_dir()
-        if not dropbox_path:
-            self.rss_status_label.setText("Error: Cannot find RIME dropbox directory")
-            self.rss_status_label.setStyleSheet("color: red; font-size: 11px;")
-            return
-
-        output_path = dropbox_path / filename
-
-        try:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(output_path, 'w', encoding='utf-8') as f:
-                f.write(content)
-
-            # Update file path display
-            relative_path = f"moyupie_books/{filename}"
-            self.current_file = relative_path
-            self.file_path_edit.setText(f"RSS: {parsed.netloc} -> {relative_path}")
-
-            # Reset progress for new content
-            self.percentage_spinbox.setValue(0.0)
-            self.progress_bar.setValue(0)
-            self.current_offset = 0
-
-            # Update status
-            char_count = len(content)
-            self.rss_status_label.setText(f"Status: Imported {char_count} characters")
-            self.rss_status_label.setStyleSheet("color: green; font-size: 11px;")
-
-            # Update encoding label
-            self.encoding_label.setText("Encoding: UTF-8 (RSS content)")
-            self.encoding_label.setStyleSheet("color: green; font-size: 11px;")
-
-            logger.info(f"RSS imported: {url} -> {output_path}")
-
-            QMessageBox.information(
-                self,
-                "RSS Import Successful",
-                f"RSS content imported successfully.\n"
-                f"Characters: {char_count}\n"
-                f"File: {relative_path}"
-            )
-
-        except Exception as e:
-            error_msg = f"Failed to save RSS content: {e}"
-            self.rss_status_label.setText(f"Error: {error_msg}")
-            self.rss_status_label.setStyleSheet("color: red; font-size: 11px;")
-            logger.error(error_msg)
-            QMessageBox.warning(
-                self,
-                "Save Failed",
-                error_msg
-            )
+            # Refresh source list to show updated progress
+            self.source_widget.refresh_sources()
 
 
 def main():
@@ -422,7 +377,25 @@ def main():
 
     # Set application info
     app.setApplicationName("MoyuPie")
-    app.setApplicationVersion("1.0.0")
+    app.setApplicationVersion("1.6.0")
+
+    # v1.6.0: Apply theme before showing window
+    from core.theme_manager import get_effective_theme, apply_theme, load_theme_settings
+
+    # Check if first launch
+    from core.theme_manager import get_ui_settings_path
+    if not get_ui_settings_path().exists():
+        # First launch: follow system theme by default
+        from core.theme_manager import detect_system_theme, ThemeSettings, save_theme_settings
+        system_theme = detect_system_theme()
+        settings = ThemeSettings(current_theme="system", follow_system=True)
+        save_theme_settings(settings)
+        logger.info(f"First launch detected, using system theme: {system_theme}")
+
+    # Apply initial theme
+    theme = get_effective_theme()
+    apply_theme(app, theme)
+    logger.info(f"Initial theme applied: {theme}")
 
     window = MoyuPieConfigApp()
     window.show()

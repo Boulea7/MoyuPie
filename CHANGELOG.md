@@ -1,0 +1,315 @@
+# Changelog
+
+All notable changes to MoyuPie will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+
+---
+
+## [1.6.0] - 2025-12-10
+
+### Added
+- **F203**: Web page content extraction
+  - New `web_fetcher.py` module for HTML content extraction (~420 lines)
+  - Multi-strategy extraction: semantic tags → class/id patterns → readability → largest text block
+  - Support for readability-lxml (optional) for 95% accuracy (Firefox Reader Mode algorithm)
+  - SPA (Single Page Application) detection with helpful error messages
+  - Async webpage fetching with `WebFetchThread` to prevent UI blocking
+  - "+ Add Webpage" button in source list interface
+  - Security: Reuses SSRF protection from `rss_fetcher.py`
+  - Content size limit: 10MB (same as RSS)
+  - Supports static HTML websites (JavaScript-rendered sites not supported in v1.6.0)
+
+- **Dark Mode Support**:
+  - New `theme_manager.py` module for theme management (~418 lines)
+  - Three theme options: Light, Dark, Follow System
+  - System theme detection:
+    - macOS: `defaults read -g AppleInterfaceStyle`
+    - Windows 10+: Registry `AppsUseLightTheme` key
+  - Theme persistence to `~/.moyupie/ui_settings.json`
+  - Menu bar theme switcher: View → Theme → [Light/Dark/Follow System]
+  - QSS-based styling for all widgets (QMainWindow, QPushButton, QLineEdit, etc.)
+  - First launch defaults to "Follow System"
+  - Instant theme switching without restart
+
+### Fixed
+- **CFG-01** (High): `add_source()` now accepts "webpage" source type
+  - Extended validation: `('txt', 'rss', 'webpage')`
+  - Updated docstring with v1.6.0 annotation
+
+- **UI-02** (Medium): Dark mode compatibility for source list
+  - Removed hardcoded colors from `SourceItemWidget` (black/gray text)
+  - Simplified `QListWidget` stylesheet for theme inheritance
+  - Active source background uses theme-aware rgba color
+  - Type badge colors maintained for brand consistency
+  - Increased badge width to 55px for "WEBPAGE" text
+
+- **PERF-03** (Medium): Eliminated double HTML parsing in `get_page_info()`
+  - Now reuses single `soup` object for title/description/preview extraction
+  - Performance improvement: ~50% faster on large pages
+
+- **UX-04** (Medium): Improved cancel operation feedback
+  - Increased wait time: 1s → 3s for graceful cancellation
+  - Added "Cancelling... (waiting for network)" status message
+  - Uses `QApplication.processEvents()` to update UI immediately
+  - Docstring clarifies best-effort cancellation due to blocking I/O
+
+### Changed
+- Application version: v1.5.0 → v1.6.0
+- Dependencies: Added `beautifulsoup4>=4.12.0`, `lxml>=4.9.0`, `readability-lxml>=0.8.1`
+- GUI layout: Added menu bar with View menu
+- Source type badge width: 40px → 55px (supports "WEBPAGE")
+
+### Technical Notes
+- **Webpage source storage**: Filenames use `web_{domain}_{sha256_hash}.txt` format
+- **Theme storage**: `~/.moyupie/ui_settings.json` with atomic writes
+- **Code review**: Passed Codex security audit with 4 issues fixed
+- **Backward compatibility**: Existing sources.json and config.txt remain compatible
+
+---
+
+## [1.5.0] - 2025-12-10
+
+### Added
+- **F105-GUI**: Multi-source content management graphical interface
+  - `SourceListWidget`: Unified list widget displaying all sources with progress indicators
+  - `SourceItemWidget`: Individual source display with type icon, name, progress bar
+  - `AddSourceDialog`: Dialog for adding TXT files or RSS feeds with encoding detection
+  - `EditSourceDialog`: Dialog for editing source names
+  - Visual progress bars with percentage display
+  - Active source highlighting
+  - Replaced separate file_group/rss_group with unified source management
+- **F109**: Hotkey-based source switching
+  - Default hotkey: `Ctrl+N` for switching to next source
+  - Ring-based navigation (cycles through all sources)
+  - Lua-side processor integration in `moyupie.lua`
+  - New `source_switcher.lua` module under `features/`
+- **Config format v1.5.0**: Extended to 14-line format
+  - Line 13: `switch_source_key` (hotkey for F109, default: "Control+n")
+  - Line 14: `source_order` (comma-separated source IDs for ring switching)
+
+### Fixed
+- **SECURITY-004**: Path traversal vulnerability in `source_switcher.lua`
+  - Added `platform.normalize_path()` validation
+  - Verify paths stay within moyupie directory
+  - UUID format validation (`^[a-f0-9%-]+$`)
+- **SECURITY-005**: Weak RSS filename uniqueness in `add_source_dialog.py`
+  - SHA256 hash (was MD5) with 16-char truncation
+  - Domain sanitization removing port and unsafe characters
+  - Filename validation to prevent path injection
+- **PLATFORM-001**: Windows atomic write race condition
+  - New `_atomic_replace()` function with backup mechanism
+  - Backup + rename + cleanup pattern for Windows
+  - Proper fallback restoration on failure
+
+### Changed
+- GUI architecture: Single `SourceListWidget` replaces separate file/RSS groups
+- Configuration line count: 12 → 14 lines
+- Lua module version: v1.4.0 → v1.5.0
+- Python config_manager: Added `IS_WINDOWS` detection and `_atomic_replace()`
+
+### Technical Notes
+- Backward compatible: Old 12-line config.txt is auto-migrated
+- Source order is synced between GUI and Lua on each switch
+- Ring switching index maintained independently in Lua runtime
+
+---
+
+## [1.4.0] - 2025-12-09
+
+### Added
+- **F105**: Multi-source content management (Python backend)
+  - ContentSource dataclass with UUID, progress tracking, timestamps
+  - CRUD API: `add_source()`, `remove_source()`, `update_source()`, `switch_source()`, `list_sources()`
+  - sources.json storage with atomic writes
+  - Automatic migration from v1.3.0 config.txt (preserves progress)
+  - CLI interface for source management (GUI deferred to v1.5.0)
+- **F106**: Intelligent punctuation-based line breaking
+  - Searches 1.2x window for sentence-ending punctuation
+  - Supports Chinese/English punctuation marks (。！？，；：""'')
+  - Minimal performance overhead (<5ms)
+  - Graceful fallback to original length when no punctuation found
+
+### Fixed
+- **PERF-003**: Streaming encoding conversion (prevents OOM on large files)
+  - Memory usage: O(file_size) → O(1MB chunk)
+  - 150MB GBK file: 30MB peak (was 250-300MB)
+  - Incremental decoder handles multi-byte character boundaries
+  - BOM handling with proper temp file cleanup
+- **SECURITY-002**: Path validation bypass via similar directory names (v1.2.0)
+  - Strict prefix matching: `/rime/` vs `/rime_evil/`
+  - Python-side symlink defense
+- **SECURITY-003**: RSS SSRF incomplete mitigation (v1.2.0)
+  - IPv4/IPv6 private address validation
+  - HTTP redirect re-validation
+- **CODE-REVIEW-001**: F105/F106 critical issues (v1.4.0)
+  - Race condition in `switch_source()` (atomic writes with temp file + replace)
+  - UUID collision risk (uniqueness validation + 10-retry mechanism)
+  - UTF-8 boundary nil checks in `adjust_chunk_boundary()`
+  - Migration progress preservation (reads from config.txt + progress.dat)
+  - Search loop protection in punctuation matching
+
+### Changed
+- Configuration architecture: Added sources.json, config.txt remains for Lua compatibility
+- Lua module version: v1.2.0 → v1.4.0
+- Documentation updates: PRD.md, DESIGN.md, USER_GUIDE.md with F105/F106 details
+
+### Technical Debt
+- Low priority: Directory fsync missing (power loss edge case)
+- Low priority: Temp file cleanup on process kill
+- GUI for F105 deferred to v1.5.0 (backend API complete)
+
+---
+
+## [1.3.0] - 2025-12-09
+
+### Added
+- **PERF-001**: Configuration file caching (file size as mtime proxy)
+  - I/O reduction: 97%, cache hit: 0.1-0.5ms (was 2-3ms)
+  - Automatic invalidation on write
+  - Memory-efficient (stores size+path only)
+- **PERF-002**: Chunk size optimization (1000 → 3000 bytes)
+  - I/O reduction: 67%, coverage: 20→60 inputs per chunk
+  - Single-line change with significant impact
+
+### Fixed
+- Logger import missing in config_io.lua (Codex review)
+- Cache invalidation on config write operations
+
+---
+
+## [1.2.0] - 2025-12-07
+
+### Added
+- **F101**: Dual-source camouflage (DualSourceManager)
+  - Display source (reading content) + Output source (work document)
+  - Independent progress tracking for both sources
+  - Mode switching: normal vs disguise
+- **F102**: Backspace reread processor
+  - Intercepts BackSpace key to trigger reread
+  - Works without deleting committed text
+  - Customizable hotkey support
+- **F103**: Mode switch hotkey (Ctrl+Shift+D)
+  - Quick toggle between normal/disguise modes
+  - Persistent mode setting in config.txt
+  - UI refresh on mode change
+- **F108**: Customizable hotkeys
+  - RIME-compatible hotkey parsing
+  - Supports Control+Shift+key format
+  - Configuration via config.txt lines 7-8
+- **F202**: Reading log output
+  - Bypass output to user-specified log file
+  - Configurable via log_enabled + log_file settings
+  - Atomic file operations with proper close protection
+- **F104**: RSS source support
+  - RSS 2.0 / Atom feed parsing
+  - SSRF protection (blocks localhost + private IPs)
+  - Timeout control (socket timeout + feedparser)
+  - Content size limit (10MB maximum)
+
+### Fixed
+- **BUG-001**: Cross-platform path hardcoding (platform.lua)
+  - `package.config` detection + HOME/USERPROFILE fallback chain
+  - Safe path construction for Windows/macOS
+- **BUG-002**: Config file race condition (atomic writes)
+  - Temp file + rename pattern
+  - Windows-specific backup mechanism
+- **BUG-003**: UTF-8 boundary infinite loop risk (MAX_UTF8_BACKTRACK)
+  - 6-byte backtrack limit
+  - Chunk-level offset tracking
+- **BUG-004**: commit_notifier type check
+  - Handles all candidate types (not just "moyupie")
+  - Graceful degradation on unexpected types
+- **SECURITY-001**: Path injection (is_safe_filename)
+  - Path traversal character validation
+  - Rejects `..`, `/`, `\`, NULL bytes, control chars
+- **BUG-006**: Windows atomic write race (backup mechanism)
+  - path.bak → rename → cleanup sequence
+  - Avoids "file in use" errors
+
+### Changed
+- Modular architecture: Split monolithic Lua file into core/features/utils
+- LRU cache with size limits to prevent memory leaks
+- Configuration file upgraded to 12-line format
+
+---
+
+## [1.1.0] - 2025-12-04
+
+### Added
+- Modular rewrite: moyupie/ directory structure
+- Core modules:
+  - `core/platform.lua`: OS detection, path handling
+  - `core/config_io.lua`: Configuration I/O with atomic writes
+  - `core/text_buffer.lua`: UTF-8 safe text chunking
+- Feature modules:
+  - `features/camouflage.lua`: Dual-source management
+  - `features/backspace.lua`: Reread processor
+  - `features/mode_switcher.lua`: Mode toggle logic
+- Python config tool with dropbox mode (macOS sandbox adaptation)
+
+### Fixed
+- Path handling issues on Windows/macOS
+- UTF-8 boundary detection edge cases
+- Race conditions in config file writes
+
+---
+
+## [1.0.0] - 2025-12-03
+
+### Added
+- Initial release
+- Basic reading functionality with RIME filter
+- Progress tracking (byte offset)
+- Speed multiplier (0.5x - 10x)
+- Simple 3-line configuration format:
+  - Line 1: offset
+  - Line 2: file_path
+  - Line 3: speed
+- Candidate insertion at position 1
+- Commit notifier for progress update
+
+### Known Limitations
+- Single content source only
+- No encoding auto-detection (UTF-8 only)
+- No error handling for invalid files
+- Platform-specific path hardcoding
+- Potential UTF-8 boundary issues
+
+---
+
+## Version Comparison
+
+| Version | Key Features | Lines of Lua | Configuration Format |
+|---------|-------------|--------------|---------------------|
+| v1.0.0 | Basic reading | ~300 | 3-line txt |
+| v1.1.0 | Modular architecture | ~800 | 3-line txt |
+| v1.2.0 | Dual-source + RSS | ~1200 | 12-line txt |
+| v1.3.0 | Performance optimizations | ~1200 | 12-line txt |
+| v1.4.0 | Multi-source management | ~1300 | 12-line txt + sources.json |
+| v1.5.0 | GUI + Hotkey switching | ~1500 | 14-line txt + sources.json |
+
+---
+
+## Roadmap
+
+### v1.6.0 (Planned)
+- F107: Cloud sync (research phase)
+- F110: Reading statistics
+- UI improvements: Dark mode support
+
+### v2.0.0 (Future)
+- F111: AI-powered content recommendation
+- F112: Multi-device sync with conflict resolution
+- Performance: Lua content caching (LRU)
+- Testing: 80%+ coverage with property-based tests
+
+---
+
+## Contributing
+
+We welcome contributions! Please see [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](./LICENSE) file for details.

@@ -151,7 +151,7 @@ function M.atomic_write(path, content)
 end
 
 --- Read configuration file
--- Config file format (line-based):
+-- Config file format (line-based, v1.5.0: 14 lines):
 --   Line 1: initial offset (number)
 --   Line 2: content file path / reading_file (string)
 --   Line 3: speed multiplier (number)
@@ -164,6 +164,8 @@ end
 --   Line 10: log_file - reading log file path (optional)
 --   Line 11: content_source_type - "txt" or "rss" (optional, default: txt)
 --   Line 12: rss_url - RSS source URL (optional)
+--   Line 13: switch_source_key - hotkey for source switching (v1.5.0, default: Control+n)
+--   Line 14: source_order - comma-separated source IDs (v1.5.0)
 -- @return table|nil Configuration table
 function M.read_config()
     local path = platform.get_config_path(CONFIG_FILE)
@@ -242,12 +244,24 @@ function M.read_config()
     line = f:read("*l")
     config.rss_url = line or ""
 
+    -- Line 13: switch source hotkey (v1.5.0, optional, default: Control+n)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.switch_source_key = line
+    else
+        config.switch_source_key = "Control+n"
+    end
+
+    -- Line 14: source order (v1.5.0, comma-separated source IDs)
+    line = f:read("*l")
+    config.source_order = line or ""
+
     f:close()
     return config
 end
 
 --- Write configuration file
--- @param config table Configuration with all fields (12 lines)
+-- @param config table Configuration with all fields (14 lines, v1.5.0)
 -- @return boolean Success status
 function M.write_config(config)
     local path = platform.get_config_path(CONFIG_FILE)
@@ -258,7 +272,7 @@ function M.write_config(config)
     -- Ensure directory exists
     platform.ensure_dir(platform.get_moyupie_dir())
 
-    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%d\n%s\n%s\n%s\n",
+    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%d\n%s\n%s\n%s\n%s\n%s\n",
         config.offset or 0,
         config.content_file or "",
         config.speed or 1,
@@ -270,7 +284,9 @@ function M.write_config(config)
         config.log_enabled and 1 or 0,
         config.log_file or "",
         config.content_source_type or "txt",
-        config.rss_url or ""
+        config.rss_url or "",
+        config.switch_source_key or "Control+n",  -- v1.5.0: Line 13
+        config.source_order or ""                  -- v1.5.0: Line 14
     )
 
     local write_ok = M.atomic_write(path, content)
@@ -415,40 +431,14 @@ end
 -- ============================================================
 
 --- Read configuration file with caching (PERF-001 optimization)
--- Uses file size as mtime proxy for cache invalidation
+-- M4 FIX: Disabled caching for config.txt because file-size-only validation
+-- cannot detect same-size content changes (e.g., speed 1.0 -> 2.0).
+-- Config changes are frequent in multi-source scenarios.
 -- @return table|nil Configuration table
 function M.read_config_cached()
-    local path = platform.get_config_path(CONFIG_FILE)
-    if not path then
-        return nil
-    end
-
-    -- Get current file size
-    local current_size = get_file_size(path)
-    if not current_size then
-        -- File doesn't exist
-        return nil
-    end
-
-    -- Check cache validity
-    if is_cache_valid(file_cache.config, current_size) then
-        logger.debug("Config cache hit (size=%d)", current_size)
-        return file_cache.config.data
-    end
-
-    -- Cache miss or invalid - read from file
-    logger.debug("Config cache miss, reloading (size=%d)", current_size)
-    local config = M.read_config()
-
-    if config then
-        -- Update cache
-        file_cache.config = {
-            data = config,
-            size = current_size
-        }
-    end
-
-    return config
+    -- M4 FIX: Directly read without caching to ensure consistency
+    -- when Python modifies config.txt (e.g., speed changes, source switches)
+    return M.read_config()
 end
 
 --- Read progress file with caching (PERF-001 optimization)

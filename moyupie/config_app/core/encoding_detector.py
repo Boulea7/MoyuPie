@@ -4,8 +4,10 @@ Detects file encoding and converts to UTF-8
 """
 
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 import logging
+import codecs
+import os
 
 try:
     import chardet
@@ -93,18 +95,104 @@ def detect_encoding(file_path: str, sample_size: int = 65536) -> Optional[str]:
         return None
 
 
+def convert_to_utf8_streaming(
+    input_path: str,
+    output_path: str,
+    source_encoding: str,
+    chunk_size: int = 1024 * 1024  # 1MB chunks
+) -> Tuple[bool, str]:
+    """
+    Stream-based encoding conversion to prevent OOM on large files.
+
+    Uses incremental codecs to handle multi-byte character boundaries correctly.
+    Memory usage: O(chunk_size) instead of O(file_size).
+    Atomic write ensures crash safety.
+
+    Args:
+        input_path: Source file path
+        output_path: Target file path
+        source_encoding: Source file encoding (e.g., 'gbk', 'utf-8')
+        chunk_size: Read chunk size in bytes (default: 1MB)
+
+    Returns:
+        Tuple of (success: bool, error_message: str)
+        On success: (True, "")
+        On failure: (False, error_description)
+    """
+    temp_path = output_path + ".tmp"
+
+    try:
+        # Incremental decoder/encoder for multi-byte character handling
+        decoder = codecs.getincrementaldecoder(source_encoding)(errors='replace')
+        encoder = codecs.getincrementalencoder('utf-8')()
+
+        with open(input_path, "rb") as infile, \
+             open(temp_path, "wb") as outfile:
+
+            while True:
+                raw_chunk = infile.read(chunk_size)
+                if not raw_chunk:
+                    # Flush decoder final state (handles incomplete multi-byte chars)
+                    final_text = decoder.decode(b"", final=True)
+                    if final_text:
+                        final_bytes = encoder.encode(final_text, final=True)
+                        outfile.write(final_bytes)
+                    break
+
+                # Incremental decode → encode
+                # Decoder handles multi-byte character boundaries automatically
+                decoded_text = decoder.decode(raw_chunk, final=False)
+                encoded_bytes = encoder.encode(decoded_text, final=False)
+                outfile.write(encoded_bytes)
+
+            # Flush OS buffer to disk (fsync via file descriptor)
+            outfile.flush()
+            os.fsync(outfile.fileno())
+
+        # Atomic replace (POSIX rename, overwrites target on Unix)
+        os.replace(temp_path, output_path)
+        logger.info(f"Streaming conversion completed: {input_path} -> {output_path}")
+        return True, ""
+
+    except LookupError as e:
+        # Invalid encoding name
+        error_msg = f"Unknown encoding '{source_encoding}': {e}"
+        logger.error(error_msg)
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        return False, error_msg
+
+    except Exception as e:
+        # I/O errors, permission errors, disk full, etc.
+        error_msg = f"Streaming conversion failed: {e}"
+        logger.error(error_msg)
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except Exception:
+                pass
+        return False, error_msg
+
+
 def convert_to_utf8(file_path: str, output_path: Optional[str] = None) -> tuple[bool, str]:
     """
     Convert a file to UTF-8 encoding.
 
+    Uses streaming conversion when output_path is specified to prevent OOM on large files.
+    Returns content in memory only when output_path is None (for backward compatibility).
+
     Args:
         file_path: Path to the source file
-        output_path: Path to save the converted file (default: overwrite source)
+        output_path: Path to save the converted file (default: None, returns content)
 
     Returns:
         Tuple of (success: bool, content_or_error: str)
-        On success, returns (True, utf8_content)
-        On failure, returns (False, error_message)
+        When output_path is None:
+            On success, returns (True, utf8_content)
+            On failure, returns (False, error_message)
+        When output_path is specified:
+            On success, returns (True, "")
+            On failure, returns (False, error_message)
     """
     path = Path(file_path)
     if not path.exists():
@@ -117,15 +205,66 @@ def convert_to_utf8(file_path: str, output_path: Optional[str] = None) -> tuple[
 
     logger.info(f"Detected encoding: {detected_encoding}")
 
+    # Handle BOM for UTF-8-sig
+    needs_bom_strip = False
+    if detected_encoding == 'utf-8-sig':
+        needs_bom_strip = True
+        detected_encoding = 'utf-8'
+
     try:
-        # Read file with detected encoding
+        # Use streaming conversion when output path is specified
+        if output_path:
+            output = Path(output_path)
+            output.parent.mkdir(parents=True, exist_ok=True)
+
+            # For UTF-8 with BOM, need to strip BOM first
+            if needs_bom_strip:
+                # Read first 3 bytes to check for BOM
+                with open(path, 'rb') as f:
+                    header = f.read(3)
+                    if header == b'\xef\xbb\xbf':
+                        # Create temp file without BOM for streaming conversion
+                        temp_input = str(path) + ".nobom.tmp"
+                        try:
+                            with open(path, 'rb') as fin, open(temp_input, 'wb') as fout:
+                                fin.seek(3)  # Skip BOM
+                                # Copy rest of file in chunks
+                                while True:
+                                    chunk = fin.read(1024 * 1024)
+                                    if not chunk:
+                                        break
+                                    fout.write(chunk)
+
+                            success, error = convert_to_utf8_streaming(
+                                temp_input, str(output), 'utf-8'
+                            )
+
+                            if not success:
+                                return False, error
+                            return True, ""
+
+                        finally:
+                            # Always clean up temp input file, even on error
+                            if os.path.exists(temp_input):
+                                try:
+                                    os.remove(temp_input)
+                                except Exception:
+                                    pass
+
+            # Normal streaming conversion
+            return convert_to_utf8_streaming(
+                str(path), str(output), detected_encoding
+            )
+
+        # No output path: read into memory (original behavior for backward compatibility)
+        # This path is only used when callers need the content string
+        # WARNING: May cause OOM on large files
         with open(path, 'rb') as f:
             raw_data = f.read()
 
         # Handle BOM if present
-        if detected_encoding == 'utf-8-sig' and raw_data.startswith(b'\xef\xbb\xbf'):
+        if needs_bom_strip and raw_data.startswith(b'\xef\xbb\xbf'):
             raw_data = raw_data[3:]
-            detected_encoding = 'utf-8'
 
         # Decode content
         try:
@@ -135,18 +274,7 @@ def convert_to_utf8(file_path: str, output_path: Optional[str] = None) -> tuple[
             content = raw_data.decode(detected_encoding, errors='replace')
             logger.warning("Some characters were replaced during decoding")
 
-        # Re-encode as UTF-8
-        utf8_content = content
-
-        # Save if output path specified
-        if output_path:
-            output = Path(output_path)
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with open(output, 'w', encoding='utf-8') as f:
-                f.write(utf8_content)
-            logger.info(f"Converted file saved to: {output_path}")
-
-        return True, utf8_content
+        return True, content
 
     except Exception as e:
         error_msg = f"Conversion failed: {e}"

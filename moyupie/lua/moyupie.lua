@@ -1,7 +1,9 @@
 -- ============================================================
--- MoyuPie - RIME Filter & Processor Entry Module (v1.2.0)
+-- MoyuPie - RIME Filter & Processor Entry Module (v1.5.0)
 -- Integrates dual-source camouflage, backspace reread, mode switch
--- Adds customizable hotkeys (F108) and reading log (F202)
+-- Adds customizable hotkeys (F108), reading log (F202)
+-- Adds multi-source management (F105) and punctuation matching (F106)
+-- Adds hotkey source switching (F109)
 -- ============================================================
 
 local platform = require("moyupie.lua.core.platform")
@@ -11,6 +13,7 @@ local logger = require("moyupie.lua.utils.logger")
 local camouflage = require("moyupie.lua.features.camouflage")
 local backspace = require("moyupie.lua.features.backspace")
 local mode_switcher = require("moyupie.lua.features.mode_switcher")
+local source_switcher = require("moyupie.lua.features.source_switcher")
 
 local M = {}
 
@@ -34,6 +37,93 @@ local ENV_KEYS = {
     INITIALIZED = "moyupie_initialized"
 }
 
+-- Punctuation boundaries for intelligent line breaking (F106)
+-- Chinese and English punctuation marks that indicate sentence completion
+local PUNCTUATION_BOUNDARIES = {
+    ["."] = true, ["。"] = true,
+    ["!"] = true, ["！"] = true,
+    ["?"] = true, ["？"] = true,
+    ['"'] = true, ["""] = true, ["""] = true,
+    ["'"] = true, ["'"] = true, ["'"] = true,
+    [";"] = true, ["；"] = true,
+    [":"] = true, ["："] = true,
+    [","] = true, ["，"] = true,  -- Include commas for better line breaking
+}
+
+-- ============================================================
+-- Helper Functions
+-- ============================================================
+
+--- Extract UTF-8 character at specific position (1-indexed)
+-- @param text string UTF-8 text
+-- @param pos number Character position (1-indexed)
+-- @return string|nil Single UTF-8 character or nil
+local function utf8_char_at(text, pos)
+    if not text or text == "" or pos < 1 then
+        return nil
+    end
+
+    local byte_start = utf8.offset(text, pos)
+    if not byte_start then
+        return nil
+    end
+
+    local byte_end = utf8.offset(text, pos + 1)
+    if not byte_end then
+        byte_end = #text + 1
+    end
+
+    return string.sub(text, byte_start, byte_end - 1)
+end
+
+--- Adjust chunk boundary to end at punctuation marks (F106)
+-- Searches within a window (target_length to target_length * 1.2) for
+-- sentence-ending punctuation. Falls back to target_length if none found.
+-- @param text string UTF-8 text to adjust
+-- @param target_length number Target character length
+-- @return string Adjusted text ending at punctuation or original length
+local function adjust_chunk_boundary(text, target_length)
+    if not text or text == "" or target_length < 1 then
+        return text or ""
+    end
+
+    local text_len = utf8.len(text) or 0
+    if text_len == 0 then
+        return ""
+    end
+
+    -- If text is shorter than target, return as is
+    if text_len <= target_length then
+        return text
+    end
+
+    -- Search window: target_length to target_length * 1.2
+    local max_search = math.min(text_len, math.floor(target_length * 1.2))
+    local best_pos = target_length
+
+    -- Search for punctuation from target_length to max_search
+    for i = target_length, max_search do
+        local char = utf8_char_at(text, i)
+        if char and PUNCTUATION_BOUNDARIES[char] then
+            best_pos = i
+            break
+        elseif not char then
+            -- Invalid UTF-8 sequence detected, stop search
+            logger.warning("Invalid UTF-8 at position %d, stopping boundary search", i)
+            break
+        end
+    end
+
+    -- Extract substring from start to best_pos (inclusive)
+    local byte_start = 1
+    local byte_end = utf8.offset(text, best_pos + 1)
+    if not byte_end then
+        byte_end = #text + 1
+    end
+
+    return string.sub(text, byte_start, byte_end - 1)
+end
+
 -- ============================================================
 -- Filter Functions
 -- ============================================================
@@ -48,7 +138,7 @@ function M.init(env)
         level = logger.LEVEL.DEBUG
     })
 
-    logger.info("MoyuPie v1.2.0 initializing...")
+    logger.info("MoyuPie v1.5.0 initializing...")
 
     -- Read configuration
     local config = config_io.read_config()
@@ -278,8 +368,14 @@ function M.func(input, env)
     logger.debug("Input: %s (len=%d), requesting %d chars",
         input_text, input_len, request_len)
 
-    -- Query text from dual source manager
-    local display_text, output_text = query_text(request_len)
+    -- F106: Query extra text for punctuation boundary adjustment
+    -- Request 1.2x text to search for sentence-ending punctuation
+    local fetch_len = math.floor(request_len * 1.2)
+    local raw_display_text, raw_output_text = query_text(fetch_len)
+
+    -- Adjust boundaries to end at punctuation marks
+    local display_text = adjust_chunk_boundary(raw_display_text, request_len)
+    local output_text = adjust_chunk_boundary(raw_output_text, request_len)
 
     -- Create custom candidate
     if display_text and display_text ~= "" then
@@ -407,6 +503,39 @@ function M.processor(key_event, env)
                     end
                 end
             end
+        end
+    end
+
+    -- F109: Check source switch using configured hotkey
+    local switch_key = source_switcher.switch_source_key
+    if hotkey_config.matches(key_repr, switch_key) then
+        -- Only allow switching when there are multiple sources
+        if source_switcher.get_source_count() >= 2 then
+            local success = source_switcher.switch_to_next(env)
+            if success then
+                logger.info("Source switched via hotkey to: %s", source_switcher.get_current_source_name())
+
+                -- Reinitialize dual source manager with new config
+                local new_config = config_io.read_config()
+                local new_progress = config_io.read_progress()
+                if new_config and dual_source_mgr then
+                    dual_source_mgr:init(new_config, new_progress)
+                end
+
+                -- Clear cache
+                query_cache = {}
+                cache_keys_order = {}
+
+                -- Refresh UI
+                local context = env.engine.context
+                if context then
+                    context:refresh_non_confirmed_composition()
+                end
+
+                return kAccepted
+            end
+        else
+            logger.debug("Not enough sources for switching (count=%d)", source_switcher.get_source_count())
         end
     end
 
