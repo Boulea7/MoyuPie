@@ -162,7 +162,7 @@ class MoyuPieConfigApp(QMainWindow):
         info_layout.addWidget(self.rime_info_label)
 
         # Version info
-        version_label = QLabel("MoyuPie v1.6.0")
+        version_label = QLabel("MoyuPie v1.7.0-alpha")
         version_label.setStyleSheet("color: gray; font-size: 10px;")
         info_layout.addWidget(version_label)
 
@@ -378,7 +378,7 @@ def main():
 
     # Set application info
     app.setApplicationName("MoyuPie")
-    app.setApplicationVersion("1.6.0")
+    app.setApplicationVersion("1.7.0-alpha")  # FUNC-01 FIX: Updated to match actual version
 
     # v1.7.0: TECH-DEBT-002 FIX - Cleanup old temp files
     cleanup_temp_files()

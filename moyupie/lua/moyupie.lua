@@ -45,8 +45,9 @@ local PUNCTUATION_BOUNDARIES = {
     ["."] = true, ["。"] = true,
     ["!"] = true, ["！"] = true,
     ["?"] = true, ["？"] = true,
-    ['"'] = true, ["""] = true, ["""] = true,
-    ["'"] = true, ["'"] = true, ["'"] = true,
+    -- SEC-01 FIX: Use proper Lua string escaping for quotes
+    ['"'] = true, ["\226\128\156"] = true, ["\226\128\157"] = true,  -- UTF-8 for Chinese quotes
+    ["'"] = true, ["\226\128\152"] = true, ["\226\128\153"] = true,  -- UTF-8 for Chinese single quotes
     [";"] = true, ["；"] = true,
     [":"] = true, ["："] = true,
     [","] = true, ["，"] = true,  -- Include commas for better line breaking

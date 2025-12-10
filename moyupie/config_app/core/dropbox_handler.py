@@ -1,6 +1,8 @@
 """
 MoyuPie - Dropbox Handler Module
 Manages file copying to RIME accessible directories (macOS sandbox workaround)
+
+v1.7.0: RES-01 FIX - Use streaming conversion for large files
 """
 
 import os
@@ -11,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 from datetime import datetime
 
-from .encoding_detector import convert_to_utf8, is_utf8_file
+from .encoding_detector import convert_to_utf8_streaming, is_utf8_file, detect_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -246,21 +248,28 @@ def copy_to_dropbox(
 
     try:
         if convert_encoding and not is_utf8_file(source_path):
-            # Convert encoding and save to dropbox using atomic write
-            logger.info(f"Converting {source.name} to UTF-8...")
-            success, content_or_error = convert_to_utf8(source_path)
+            # RES-01 FIX: Use streaming conversion to avoid loading full file into memory
+            logger.info(f"Converting {source.name} to UTF-8 (streaming)...")
+            from core.encoding_detector import convert_to_utf8_streaming
+
+            # Detect encoding first
+            detected = detect_encoding(source_path)
+            if not detected:
+                return False, "Cannot detect file encoding"
+
+            # Stream convert directly to target (via temp file)
+            success, error = convert_to_utf8_streaming(
+                str(source),
+                str(tmp_path),
+                source_encoding=detected
+            )
 
             if not success:
-                return False, f"Encoding conversion failed: {content_or_error}"
+                return False, f"Encoding conversion failed: {error}"
 
-            # Atomic write: write to temp file first, then rename
-            with open(tmp_path, 'w', encoding='utf-8') as f:
-                f.write(content_or_error)
-                f.flush()
-                os.fsync(f.fileno())
+            # Atomic rename
             tmp_path.replace(target_path)
-
-            logger.info(f"Converted and copied to: {target_path}")
+            logger.info(f"Converted and copied to: {target_path} (streaming mode)")
         else:
             # Direct copy using atomic write pattern to avoid symlink attacks
             # PERFORMANCE FIX: Use chunked copy to avoid loading entire file into memory

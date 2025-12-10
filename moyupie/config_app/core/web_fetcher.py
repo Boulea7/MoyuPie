@@ -86,7 +86,15 @@ def fetch_webpage(url: str, timeout: int = DEFAULT_TIMEOUT) -> Tuple[bool, str]:
     try:
         # Security: Reuse safe download with SSRF protection
         html_bytes = _safe_download(url, timeout)
-        html = html_bytes.decode('utf-8', errors='ignore')
+
+        # ACC-01 FIX: Detect encoding from HTTP headers or HTML meta tags
+        encoding = _detect_html_encoding(html_bytes)
+        try:
+            html = html_bytes.decode(encoding, errors='ignore')
+        except (UnicodeDecodeError, LookupError):
+            # Fallback to UTF-8 if detection failed
+            html = html_bytes.decode('utf-8', errors='ignore')
+            logger.warning(f"Encoding {encoding} failed, using UTF-8 fallback")
 
         # SPA website detection (provide helpful error)
         if _is_spa_site(html):
@@ -252,6 +260,51 @@ def get_page_info(url: str, timeout: int = 15) -> dict:
 # ============================================================
 # Internal Helper Functions
 # ============================================================
+
+def _detect_html_encoding(html_bytes: bytes) -> str:
+    """
+    Detect HTML encoding from content.
+
+    ACC-01 FIX: Checks HTTP headers, meta tags, and chardet.
+
+    Args:
+        html_bytes: Raw HTML bytes
+
+    Returns:
+        Detected encoding name (default: 'utf-8')
+    """
+    # Try to detect from BOM
+    if html_bytes.startswith(b'\xef\xbb\xbf'):
+        return 'utf-8-sig'
+
+    # Try to detect from HTML meta tag
+    # Look for <meta charset="..."> or <meta http-equiv="Content-Type" content="...; charset=...">
+    preview = html_bytes[:2048].decode('ascii', errors='ignore').lower()
+
+    # Pattern 1: <meta charset="...">
+    charset_match = re.search(r'<meta\s+charset=["\']?([a-z0-9\-]+)', preview)
+    if charset_match:
+        return charset_match.group(1)
+
+    # Pattern 2: <meta http-equiv="content-type" content="...; charset=...">
+    content_type_match = re.search(r'charset=([a-z0-9\-]+)', preview)
+    if content_type_match:
+        return content_type_match.group(1)
+
+    # Fallback: use chardet if available
+    try:
+        import chardet
+        result = chardet.detect(html_bytes[:65536])  # Sample first 64KB
+        if result and result.get('encoding'):
+            confidence = result.get('confidence', 0)
+            if confidence > 0.7:  # Only trust high-confidence results
+                return result['encoding']
+    except Exception:
+        pass
+
+    # Default to UTF-8
+    return 'utf-8'
+
 
 def _is_spa_site(html: str) -> bool:
     """

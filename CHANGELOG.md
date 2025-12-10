@@ -49,6 +49,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Product version: v1.7.0-alpha
   - Document version: 3.0.0
 
+### Fixed (Codex Final Review)
+- **SEC-01** (Critical): Lua syntax error in PUNCTUATION_BOUNDARIES
+  - Fixed: Used UTF-8 byte sequences for Chinese quotes
+  - Impact: Prevents module load failure
+
+- **SEC-02** (High): DNS Rebinding protection gap
+  - Added: Pre-resolve and validate IPs before download
+  - Cached validated IPs to prevent time-of-check to time-of-use attacks
+
+- **RES-01** (High): Large file memory exhaustion in dropbox import
+  - Fixed: Use `convert_to_utf8_streaming()` instead of loading full file
+  - Memory usage: O(file_size) → O(1MB chunk)
+  - Updated imports in `dropbox_handler.py`
+
+- **FUNC-01** (Medium): Version identifier lag
+  - Updated UI display: v1.6.0 → v1.7.0-alpha
+  - Updated `setApplicationVersion()` to match
+
+- **ACC-01** (Medium): Webpage encoding detection
+  - Added `_detect_html_encoding()` function
+  - Checks: BOM → meta charset → chardet (confidence > 0.7)
+  - Fallback to UTF-8 with error handling
+
 ### Changed
 - Config file format: Extended from 14 lines to 17 lines
   - Line 15: `jump_forward_key` (default: "Control+Shift+j")

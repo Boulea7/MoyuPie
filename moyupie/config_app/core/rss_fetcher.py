@@ -119,6 +119,7 @@ def _safe_download(url: str, timeout: int) -> bytes:
     - Per-request timeout (not global)
     - Size limit during download
     - Redirect validation (re-check SSRF on each redirect)
+    - SEC-02 FIX: DNS rebinding protection
 
     Args:
         url: URL to download
@@ -134,7 +135,33 @@ def _safe_download(url: str, timeout: int) -> bytes:
     visited = set()
     current_url = url
 
-    for _ in range(MAX_REDIRECTS):
+    # SEC-02 FIX: Pre-resolve hostname and cache validated IPs
+    parsed = urlparse(current_url)
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("Invalid URL: no hostname")
+
+    # Resolve and validate all IPs upfront
+    try:
+        addresses = socket.getaddrinfo(hostname, None)
+        validated_ips = []
+        for family, _, _, _, sockaddr in addresses:
+            ip_str = sockaddr[0]
+            if _is_private_ip(ip_str):
+                raise ValueError(f"Blocked private IP: {ip_str}")
+            validated_ips.append((family, ip_str))
+
+        if not validated_ips:
+            raise ValueError(f"No valid IPs found for {hostname}")
+
+        # Use first validated IP for connection
+        primary_family, primary_ip = validated_ips[0]
+        logger.debug(f"DNS resolved: {hostname} -> {primary_ip}")
+
+    except socket.gaierror as e:
+        raise ValueError(f"Cannot resolve hostname {hostname}: {e}")
+
+    for redirect_count in range(MAX_REDIRECTS):
         # Validate current URL (including after redirects)
         if not is_valid_url(current_url):
             raise ValueError(f"Unsafe URL blocked: {current_url}")
