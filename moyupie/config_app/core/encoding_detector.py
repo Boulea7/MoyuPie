@@ -1,6 +1,8 @@
 """
 MoyuPie - Encoding Detection Module
 Detects file encoding and converts to UTF-8
+
+v1.7.0: Added directory fsync for durability
 """
 
 from pathlib import Path
@@ -8,6 +10,7 @@ from typing import Optional, Tuple
 import logging
 import codecs
 import os
+import sys
 
 try:
     import chardet
@@ -28,6 +31,42 @@ COMMON_ENCODINGS = [
     'big5',
     'big5hkscs',
 ]
+
+
+def _fsync_directory(file_path) -> None:
+    """
+    Fsync parent directory for durability (POSIX only).
+
+    TECH-DEBT-001 FIX: Ensures file metadata (filename) is persisted to disk.
+    On crash after os.replace() but before directory sync, file may be lost.
+
+    Args:
+        file_path: Path object or string path to file whose parent directory should be synced
+    """
+    if sys.platform == "win32":
+        # Windows does not support directory fsync
+        return
+
+    # FSYNC-STR-PATH FIX: Ensure Path object
+    if not isinstance(file_path, Path):
+        file_path = Path(file_path)
+
+    dir_fd = None
+    try:
+        parent_dir = file_path.parent
+        dir_fd = os.open(parent_dir, os.O_RDONLY)
+        os.fsync(dir_fd)
+        logger.debug(f"Directory fsync completed: {parent_dir}")
+    except Exception as e:
+        # Non-critical failure (very rare scenario)
+        logger.warning(f"Directory fsync failed (non-critical): {e}")
+    finally:
+        # FSYNC-FD-LEAK FIX: Always close file descriptor
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except Exception:
+                pass
 
 
 def detect_encoding(file_path: str, sample_size: int = 65536) -> Optional[str]:
@@ -151,6 +190,10 @@ def convert_to_utf8_streaming(
 
         # Atomic replace (POSIX rename, overwrites target on Unix)
         os.replace(temp_path, output_path)
+
+        # TECH-DEBT-001 FIX: Fsync directory for durability (POSIX only)
+        _fsync_directory(output_path)
+
         logger.info(f"Streaming conversion completed: {input_path} -> {output_path}")
         return True, ""
 

@@ -6,9 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [1.7.0-alpha] - 2025-12-10 (Phase 1)
+## [1.7.0-alpha] - 2025-12-10 (Phase 1 + Phase 2)
 
-### Added
+### Added (Phase 1)
 - **Jump Navigation Feature**:
   - New `jump.lua` module for quick navigation (~200 lines)
   - `Ctrl+Shift+J`: Jump forward by configurable distance
@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Integrated into main processor with hotkey support
   - Progress preservation during jumps (maintains output_offset and last_read_* fields)
 
-### Fixed
+### Fixed (Phase 1 - Codex Review)
 - **JUMP-001** (Critical): Jump operations now preserve all progress fields
   - Fixed: Progress save preserves `output_offset`, `output_utf8_offset`, `last_read_bytes`, `last_read_chars`
   - Impact: Prevents disguise mode desync and reread history loss after jumps
@@ -33,6 +33,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **JUMP-004** (Low): Jump initialization logging
   - Fixed: Uses `jump.jump_forward_key` instead of non-existent `M.jump_forward_key`
 
+### Fixed (Phase 2 - Technical Debt)
+- **TECH-DEBT-001**: Directory fsync for durability
+  - Added `_fsync_directory()` in `encoding_detector.py` and `config_manager.py`
+  - Called after `os.replace()` to ensure filename persists after power loss
+  - POSIX only (Windows doesn't support directory fsync)
+
+- **TECH-DEBT-002**: Temporary file cleanup
+  - Added `cleanup_temp_files()` in `config_manager.py`
+  - Removes .tmp, .nobom.tmp, .bak files older than 1 hour
+  - Called automatically on application startup in `main.py`
+
+- **TECH-DEBT-003**: Documentation version clarity
+  - Updated `ISSUES.md` with separate product/document versions
+  - Product version: v1.7.0-alpha
+  - Document version: 3.0.0
+
 ### Changed
 - Config file format: Extended from 14 lines to 17 lines
   - Line 15: `jump_forward_key` (default: "Control+Shift+j")
@@ -46,7 +62,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Jump operations clear candidate cache to show new content immediately
 - UI refresh triggered via `context:refresh_non_confirmed_composition()`
 - File boundary checks prevent offset overflow
-- Codex review: 4 issues identified and fixed (1 Critical, 1 High, 1 Medium, 1 Low)
+- Phase 1 Codex review: 4 issues identified and fixed (1 Critical, 1 High, 1 Medium, 1 Low)
+- Phase 2: All 3 technical debts resolved
 
 ---
 

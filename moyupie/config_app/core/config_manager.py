@@ -101,6 +101,10 @@ def _atomic_replace(src_path: Path, dst_path: Path) -> bool:
         # Unix: atomic rename (os.replace is atomic on POSIX)
         try:
             src_path.replace(dst_path)
+
+            # TECH-DEBT-001 FIX: Fsync directory for durability
+            _fsync_directory(dst_path)
+
             return True
         except Exception as e:
             logger.error(f"Atomic replace failed: {e}")
@@ -110,6 +114,39 @@ def _atomic_replace(src_path: Path, dst_path: Path) -> bool:
             except Exception:
                 pass
             return False
+
+
+def _fsync_directory(file_path) -> None:
+    """
+    Fsync parent directory for durability (POSIX only).
+
+    TECH-DEBT-001 FIX: Ensures file metadata (filename) is persisted to disk.
+
+    Args:
+        file_path: Path object or string path to file whose parent directory should be synced
+    """
+    if IS_WINDOWS:
+        return  # Windows does not support directory fsync
+
+    # FSYNC-STR-PATH FIX: Ensure Path object
+    if not isinstance(file_path, Path):
+        file_path = Path(file_path)
+
+    dir_fd = None
+    try:
+        parent_dir = file_path.parent
+        dir_fd = os.open(parent_dir, os.O_RDONLY)
+        os.fsync(dir_fd)
+        logger.debug(f"Directory fsync completed: {parent_dir}")
+    except Exception as e:
+        logger.warning(f"Directory fsync failed (non-critical): {e}")
+    finally:
+        # FSYNC-FD-LEAK FIX: Always close file descriptor
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except Exception:
+                pass
 
 
 @dataclass
@@ -162,6 +199,42 @@ def get_config_dir() -> Path:
         Path to ~/.moyupie/
     """
     return Path.home() / CONFIG_DIR_NAME
+
+
+def cleanup_temp_files() -> None:
+    """
+    Clean up leftover temporary files from previous sessions.
+
+    TECH-DEBT-002 FIX: Removes .tmp and .nobom.tmp files older than 1 hour.
+    This handles cases where the process was killed before cleanup.
+
+    Called during application startup in main.py.
+    """
+    import time
+
+    config_dir = get_config_dir()
+    if not config_dir or not config_dir.exists():
+        return
+
+    cleaned_count = 0
+    temp_patterns = ['*.tmp', '*.nobom.tmp', '*.bak']
+
+    for pattern in temp_patterns:
+        for temp_file in config_dir.glob(pattern):
+            try:
+                # Check age > 1 hour to avoid cleaning active writes
+                file_age = time.time() - temp_file.stat().st_mtime
+                if file_age > 3600:  # 1 hour in seconds
+                    temp_file.unlink()
+                    cleaned_count += 1
+                    logger.info(f"Cleaned up old temp file: {temp_file.name}")
+            except Exception as e:
+                logger.warning(f"Failed to cleanup {temp_file.name}: {e}")
+
+    if cleaned_count > 0:
+        logger.info(f"Temp file cleanup completed: {cleaned_count} files removed")
+    else:
+        logger.debug("No temp files to clean up")
 
 
 def get_config_path() -> Path:

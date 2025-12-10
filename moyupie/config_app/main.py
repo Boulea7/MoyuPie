@@ -20,7 +20,8 @@ from PySide6.QtCore import Qt
 from core.config_manager import (
     read_config, save_config, get_effective_offset,
     calculate_percentage, calculate_offset, get_config_path,
-    clear_progress, get_active_source, migrate_legacy_config
+    clear_progress, get_active_source, migrate_legacy_config,
+    cleanup_temp_files  # v1.7.0: TECH-DEBT-002
 )
 from core.dropbox_handler import get_dropbox_info
 
@@ -378,6 +379,9 @@ def main():
     # Set application info
     app.setApplicationName("MoyuPie")
     app.setApplicationVersion("1.6.0")
+
+    # v1.7.0: TECH-DEBT-002 FIX - Cleanup old temp files
+    cleanup_temp_files()
 
     # v1.6.0: Apply theme before showing window
     from core.theme_manager import get_effective_theme, apply_theme, load_theme_settings
