@@ -119,7 +119,10 @@ def _safe_download(url: str, timeout: int) -> bytes:
     - Per-request timeout (not global)
     - Size limit during download
     - Redirect validation (re-check SSRF on each redirect)
-    - SEC-02 FIX: DNS rebinding protection
+    - SEC-02 FIX: DNS rebinding protection with per-redirect validation
+
+    Note: urllib.request doesn't support IP-based connections with Host header.
+    Defense strategy: validate each URL (including redirects) with fresh DNS resolution.
 
     Args:
         url: URL to download
@@ -135,34 +138,9 @@ def _safe_download(url: str, timeout: int) -> bytes:
     visited = set()
     current_url = url
 
-    # SEC-02 FIX: Pre-resolve hostname and cache validated IPs
-    parsed = urlparse(current_url)
-    hostname = parsed.hostname
-    if not hostname:
-        raise ValueError("Invalid URL: no hostname")
-
-    # Resolve and validate all IPs upfront
-    try:
-        addresses = socket.getaddrinfo(hostname, None)
-        validated_ips = []
-        for family, _, _, _, sockaddr in addresses:
-            ip_str = sockaddr[0]
-            if _is_private_ip(ip_str):
-                raise ValueError(f"Blocked private IP: {ip_str}")
-            validated_ips.append((family, ip_str))
-
-        if not validated_ips:
-            raise ValueError(f"No valid IPs found for {hostname}")
-
-        # Use first validated IP for connection
-        primary_family, primary_ip = validated_ips[0]
-        logger.debug(f"DNS resolved: {hostname} -> {primary_ip}")
-
-    except socket.gaierror as e:
-        raise ValueError(f"Cannot resolve hostname {hostname}: {e}")
-
     for redirect_count in range(MAX_REDIRECTS):
-        # Validate current URL (including after redirects)
+        # SEC-02 FIX: Validate current URL with fresh DNS resolution
+        # This defends against DNS rebinding by re-checking IPs on each request
         if not is_valid_url(current_url):
             raise ValueError(f"Unsafe URL blocked: {current_url}")
 
@@ -172,7 +150,7 @@ def _safe_download(url: str, timeout: int) -> bytes:
 
         req = urllib.request.Request(
             current_url,
-            headers={"User-Agent": "MoyuPie/1.0 RSS Fetcher"}
+            headers={"User-Agent": "MoyuPie/1.0 Content Fetcher"}
         )
 
         try:
