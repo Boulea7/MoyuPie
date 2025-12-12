@@ -107,12 +107,18 @@ function M.jump_forward(distance)
     -- Perform jump
     if reading_buffer then
         reading_buffer:seek(new_offset, 0)  -- Reset UTF-8 offset
-        logger.info("JumpProcessor: jumped forward %d bytes (%d -> %d)",
-                    distance, current_offset, new_offset)
+
+        -- JUMP-004 FIX: Get aligned offset from buffer after seek
+        -- load_chunk() aligns byte_offset to UTF-8 boundary
+        local buffer_state = reading_buffer:get_state()
+        local aligned_offset = buffer_state.byte_offset
+
+        logger.info("JumpProcessor: jumped forward %d bytes (%d -> %d, aligned: %d)",
+                    distance, current_offset, new_offset, aligned_offset)
 
         -- JUMP-001 FIX: Preserve all progress fields (output_offset, last_read_*, etc.)
         local full_progress = dual_source_mgr:get_progress()
-        full_progress.offset = new_offset
+        full_progress.offset = aligned_offset  -- Use aligned offset
         full_progress.utf8_offset = 0  -- Reset UTF-8 offset after jump
 
         -- Save updated progress (preserves output_offset and last_read_* fields)
@@ -154,12 +160,18 @@ function M.jump_backward(distance)
     local reading_buffer = dual_source_mgr.reading_buffer
     if reading_buffer then
         reading_buffer:seek(new_offset, 0)  -- Reset UTF-8 offset
-        logger.info("JumpProcessor: jumped backward %d bytes (%d -> %d)",
-                    distance, current_offset, new_offset)
+
+        -- JUMP-004 FIX: Get aligned offset from buffer after seek
+        -- load_chunk() aligns byte_offset to UTF-8 boundary
+        local buffer_state = reading_buffer:get_state()
+        local aligned_offset = buffer_state.byte_offset
+
+        logger.info("JumpProcessor: jumped backward %d bytes (%d -> %d, aligned: %d)",
+                    distance, current_offset, new_offset, aligned_offset)
 
         -- JUMP-001 FIX: Preserve all progress fields
         local full_progress = dual_source_mgr:get_progress()
-        full_progress.offset = new_offset
+        full_progress.offset = aligned_offset  -- Use aligned offset
         full_progress.utf8_offset = 0
 
         -- Save updated progress

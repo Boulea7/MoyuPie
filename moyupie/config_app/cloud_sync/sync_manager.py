@@ -26,6 +26,9 @@ class SyncManager:
     - config.txt: Configuration (optional)
     """
 
+    # SEC-01 FIX: Whitelist of allowed sync files (path traversal prevention)
+    ALLOWED_SYNC_FILES = frozenset({'sources.json', 'progress.dat', 'config.txt'})
+
     def __init__(self, local_config_dir: Path, icloud_sync_dir: Path):
         self.local_dir = local_config_dir
         self.icloud_dir = icloud_sync_dir
@@ -49,6 +52,11 @@ class SyncManager:
 
     def sync_to_cloud(self, filename: str) -> bool:
         """Sync local file to iCloud"""
+        # SEC-01 FIX: Validate filename against whitelist
+        if filename not in self.ALLOWED_SYNC_FILES:
+            logger.warning(f"Sync blocked: '{filename}' not in allowed files")
+            return False
+
         local_file = self.get_local_path(filename)
         icloud_file = self.get_icloud_path(filename)
 
@@ -76,6 +84,11 @@ class SyncManager:
 
     def sync_from_cloud(self, filename: str, resolve_conflicts: bool = True) -> bool:
         """Sync iCloud file to local with conflict resolution"""
+        # SEC-01 FIX: Validate filename against whitelist
+        if filename not in self.ALLOWED_SYNC_FILES:
+            logger.warning(f"Sync blocked: '{filename}' not in allowed files")
+            return False
+
         local_file = self.get_local_path(filename)
         icloud_file = self.get_icloud_path(filename)
 
@@ -240,63 +253,6 @@ class SyncManager:
         }
 
 
-class iCloudWatcher:
-    """iCloud Drive file watcher with automatic sync"""
+# iCloudWatcher is defined in icloud_watcher.py
+# Import if needed: from .icloud_watcher import iCloudWatcher, iCloudSyncHandler
 
-    def __init__(self, sync_manager: SyncManager):
-        # CRIT-1 FIX: Check HAS_WATCHDOG before using
-        if not HAS_WATCHDOG:
-            raise ImportError("watchdog not installed. Run: pip install watchdog>=3.0.0")
-
-        self.sync_manager = sync_manager
-        self.observer: Optional[Observer] = None
-        self.running = False
-
-    def _on_remote_change(self, file_path: str):
-        """Callback for file changes in iCloud"""
-        filename = Path(file_path).name
-
-        logger.info(f"Detected iCloud change: {filename}, syncing...")
-
-        # Sync from cloud to local with conflict resolution
-        self.sync_manager.sync_from_cloud(filename, resolve_conflicts=True)
-
-    def start(self):
-        """Start the iCloud watcher"""
-        if self.running:
-            logger.warning("iCloud watcher already running")
-            return
-
-        icloud_dir = self.sync_manager.icloud_dir
-        if not icloud_dir or not icloud_dir.exists():
-            logger.error("iCloud directory not available")
-            return
-
-        try:
-            handler = iCloudSyncHandler(self._on_remote_change)
-            self.observer = Observer()
-            self.observer.schedule(handler, str(icloud_dir), recursive=False)
-            self.observer.start()
-            self.running = True
-
-            logger.info(f"iCloud watcher started: {icloud_dir}")
-        except Exception as e:
-            logger.error(f"Failed to start iCloud watcher: {e}")
-            self.observer = None
-
-    def stop(self):
-        """Stop the iCloud watcher"""
-        if not self.running or not self.observer:
-            return
-
-        try:
-            self.observer.stop()
-            self.observer.join(timeout=5)
-            self.running = False
-            logger.info("iCloud watcher stopped")
-        except Exception as e:
-            logger.error(f"Error stopping watcher: {e}")
-
-    def is_running(self) -> bool:
-        """Check if watcher is running"""
-        return self.running and self.observer is not None

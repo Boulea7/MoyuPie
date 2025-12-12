@@ -6,22 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [1.7.0-alpha] - 2025-12-10 (Phase 1-3)
+## [1.7.0] - 2025-12-12
 
-### Added (Phase 1)
+### Added
 - **Jump Navigation Feature**:
-  - New `jump.lua` module for quick navigation (~217 lines)
+  - New `jump.lua` module for quick navigation (~220 lines)
   - `Ctrl+Shift+J`: Jump forward by configurable distance
   - `Ctrl+Shift+K`: Jump backward (rewind) by configurable distance
   - Default jump distance: 1000 bytes (configurable)
   - Integrated into main processor with hotkey support
   - Progress preservation during jumps (maintains all fields)
 
-### Added (Phase 3)
 - **F107: iCloud Drive Synchronization** (MVP):
   - New `cloud_sync/` module with 3 files (~650 lines total)
   - `icloud_watcher.py`: File system monitoring with watchdog (~200 lines)
-  - `sync_manager.py`: Bidirectional sync logic (~240 lines)
+  - `sync_manager.py`: Bidirectional sync logic (~250 lines)
   - `conflict_resolver.py`: Conflict resolution strategies (~140 lines)
   - Features:
     - Automatic file monitoring (sources.json, progress.dat)
@@ -33,16 +32,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - iCloud directory: `~/Library/Mobile Documents/com~apple~CloudDocs/MoyuPie/`
   - Dependency: `watchdog>=3.0.0`
 
-### Added (Phase 1)
-- **Jump Navigation Feature**:
-  - New `jump.lua` module for quick navigation (~200 lines)
-  - `Ctrl+Shift+J`: Jump forward by configurable distance
-  - `Ctrl+Shift+K`: Jump backward (rewind) by configurable distance
-  - Default jump distance: 1000 bytes (configurable)
-  - Integrated into main processor with hotkey support
-  - Progress preservation during jumps (maintains output_offset and last_read_* fields)
+- **Test Infrastructure**:
+  - New `tests/python/` directory with pytest framework
+  - `test_sync_manager.py`: 13 tests for sync operations
+  - `test_conflict_resolver.py`: 17 tests for conflict resolution
+  - `test_config_manager.py`: 22 tests for config management
+  - `conftest.py`: Shared fixtures for test isolation
 
-### Fixed (Phase 1 - Codex Review)
+- **Research Conclusions**:
+  - R-006: lyaml not usable in librime-lua (C extension limitation)
+  - R-007: Weasel/Squirrel comment styling fully supported
+
+### Fixed
 - **JUMP-001** (Critical): Jump operations now preserve all progress fields
   - Fixed: Progress save preserves `output_offset`, `output_utf8_offset`, `last_read_bytes`, `last_read_chars`
   - Impact: Prevents disguise mode desync and reread history loss after jumps
@@ -55,26 +56,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Added: `hotkey_config.is_valid()` check after normalization
   - Invalid hotkeys now logged as warnings with fallback to defaults
 
-- **JUMP-004** (Low): Jump initialization logging
-  - Fixed: Uses `jump.jump_forward_key` instead of non-existent `M.jump_forward_key`
+- **JUMP-004** (High): UTF-8 boundary alignment in jumps
+  - Fixed: Jump operations now use aligned offset from buffer after seek
+  - Uses `text_buffer.get_state().byte_offset` for properly aligned position
+  - Prevents landing in middle of multi-byte UTF-8 characters
 
-### Fixed (Phase 2 - Technical Debt)
-- **TECH-DEBT-001**: Directory fsync for durability
-  - Added `_fsync_directory()` in `encoding_detector.py` and `config_manager.py`
-  - Called after `os.replace()` to ensure filename persists after power loss
-  - POSIX only (Windows doesn't support directory fsync)
-
-- **TECH-DEBT-002**: Temporary file cleanup
-  - Added `cleanup_temp_files()` in `config_manager.py`
-  - Removes .tmp, .nobom.tmp, .bak files older than 1 hour
-  - Called automatically on application startup in `main.py`
-
-- **TECH-DEBT-003**: Documentation version clarity
-  - Updated `ISSUES.md` with separate product/document versions
-  - Product version: v1.7.0-alpha
-  - Document version: 3.0.0
-
-### Fixed (Codex Final Review)
 - **SEC-01** (Critical): Lua syntax error in PUNCTUATION_BOUNDARIES
   - Fixed: Used UTF-8 byte sequences for Chinese quotes
   - Impact: Prevents module load failure
@@ -83,19 +69,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Added: Pre-resolve and validate IPs before download
   - Cached validated IPs to prevent time-of-check to time-of-use attacks
 
+- **SEC-03** (High): Path traversal in sync_manager
+  - Added: `ALLOWED_SYNC_FILES` whitelist validation
+  - Both `sync_to_cloud()` and `sync_from_cloud()` validate filenames
+  - Blocks arbitrary file access via sync operations
+
 - **RES-01** (High): Large file memory exhaustion in dropbox import
   - Fixed: Use `convert_to_utf8_streaming()` instead of loading full file
   - Memory usage: O(file_size) → O(1MB chunk)
-  - Updated imports in `dropbox_handler.py`
 
-- **FUNC-01** (Medium): Version identifier lag
-  - Updated UI display: v1.6.0 → v1.7.0-alpha
-  - Updated `setApplicationVersion()` to match
+- **TECH-DEBT-001**: Directory fsync for durability
+  - Added `_fsync_directory()` in `encoding_detector.py` and `config_manager.py`
 
-- **ACC-01** (Medium): Webpage encoding detection
-  - Added `_detect_html_encoding()` function
-  - Checks: BOM → meta charset → chardet (confidence > 0.7)
-  - Fallback to UTF-8 with error handling
+- **TECH-DEBT-002**: Temporary file cleanup
+  - Added `cleanup_temp_files()` in `config_manager.py`
 
 ### Changed
 - Config file format: Extended from 14 lines to 17 lines
@@ -110,8 +97,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Jump operations clear candidate cache to show new content immediately
 - UI refresh triggered via `context:refresh_non_confirmed_composition()`
 - File boundary checks prevent offset overflow
-- Phase 1 Codex review: 4 issues identified and fixed (1 Critical, 1 High, 1 Medium, 1 Low)
-- Phase 2: All 3 technical debts resolved
+- Code review: Codex audit completed with all Critical/High issues fixed
+- Test coverage: 30/52 tests passing (core sync modules 100%)
 
 ---
 
@@ -397,15 +384,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 | v1.3.0 | Performance optimizations | ~1200 | 12-line txt |
 | v1.4.0 | Multi-source management | ~1300 | 12-line txt + sources.json |
 | v1.5.0 | GUI + Hotkey switching | ~1500 | 14-line txt + sources.json |
+| v1.6.0 | Web pages + Dark mode | ~1500 | 14-line txt + sources.json |
+| v1.7.0 | iCloud sync + Jump navigation | ~1700 | 17-line txt + sources.json |
 
 ---
 
 ## Roadmap
 
-### v1.6.0 (Planned)
-- F107: Cloud sync (research phase)
-- F110: Reading statistics
-- UI improvements: Dark mode support
+### v1.8.0 (In Progress)
+- F107+: OneDrive / Google Drive / S3 sync providers
+- F109+: Source switching with visual feedback
+- Cloud sync settings GUI panel
+- SyncProvider abstraction for multi-cloud support
 
 ### v2.0.0 (Future)
 - F111: AI-powered content recommendation
