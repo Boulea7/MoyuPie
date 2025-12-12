@@ -272,8 +272,24 @@ class OneDriveProvider(SyncProvider):
         if not self._validate_filename(filename):
             return False
 
+        # SEC-02 FIX: Ensure sync_dir is valid
+        if not self._sync_dir:
+            logger.error("OneDrive sync directory not initialized")
+            return False
+
         local_file = self.get_local_path(filename)
         onedrive_file = self._sync_dir / filename
+
+        # SEC-02 FIX: Validate resolved path is within sync directory
+        try:
+            resolved = onedrive_file.resolve()
+            sync_dir_resolved = self._sync_dir.resolve()
+            if not str(resolved).startswith(str(sync_dir_resolved)):
+                logger.error(f"Path traversal attempt blocked: {resolved}")
+                return False
+        except (OSError, ValueError) as e:
+            logger.error(f"Path resolution failed: {e}")
+            return False
 
         if not local_file.exists():
             logger.warning(f"Local file not found: {local_file}")
@@ -300,8 +316,24 @@ class OneDriveProvider(SyncProvider):
         if not self._validate_filename(filename):
             return False
 
+        # SEC-02 FIX: Ensure sync_dir is valid
+        if not self._sync_dir:
+            logger.error("OneDrive sync directory not initialized")
+            return False
+
         local_file = self.get_local_path(filename)
         onedrive_file = self._sync_dir / filename
+
+        # SEC-02 FIX: Validate resolved path is within sync directory
+        try:
+            resolved = onedrive_file.resolve()
+            sync_dir_resolved = self._sync_dir.resolve()
+            if not str(resolved).startswith(str(sync_dir_resolved)):
+                logger.error(f"Path traversal attempt blocked: {resolved}")
+                return False
+        except (OSError, ValueError) as e:
+            logger.error(f"Path resolution failed: {e}")
+            return False
 
         if not onedrive_file.exists():
             logger.warning(f"OneDrive file not found: {onedrive_file}")

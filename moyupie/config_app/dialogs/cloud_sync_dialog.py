@@ -604,8 +604,24 @@ class CloudSyncDialog(QDialog):
         try:
             import json
 
-            # Create a copy for saving (exclude sensitive data from logging)
-            save_data = self._settings.copy()
+            # SEC-01 FIX: Create a copy excluding sensitive data
+            save_data = {
+                'provider': self._settings.get('provider', 'none'),
+                'auto_sync': self._settings.get('auto_sync', False),
+                'config': {}
+            }
+
+            # Copy config but exclude secrets for S3
+            config = self._settings.get('config', {})
+            if self._settings.get('provider') == 's3':
+                # Only save non-sensitive S3 config
+                save_data['config'] = {
+                    k: v for k, v in config.items()
+                    if k not in ['secret_key', 'access_key']
+                }
+                # Note: Credentials should be stored securely (keyring) in future versions
+            else:
+                save_data['config'] = config
 
             with open(settings_file, 'w', encoding='utf-8') as f:
                 json.dump(save_data, f, indent=2)

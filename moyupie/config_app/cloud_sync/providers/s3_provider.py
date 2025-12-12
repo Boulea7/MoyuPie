@@ -3,6 +3,8 @@ MoyuPie - S3/MinIO Sync Provider
 
 v1.8.0: S3-compatible object storage sync support
 Supports AWS S3, MinIO, and other S3-compatible services
+
+Thread Safety: Uses internal lock for sync operations.
 """
 
 import logging
@@ -11,8 +13,10 @@ import os
 import hashlib
 import tempfile
 from pathlib import Path
+from threading import Lock
 from typing import Optional, Dict, Any
 from datetime import datetime
+from urllib.parse import urlparse
 
 try:
     import boto3
@@ -107,6 +111,8 @@ class S3Provider(SyncProvider):
         self._conflict_count = 0
         self._last_sync_time: Optional[datetime] = None
         self._local_versions: Dict[str, str] = {}
+        # BUG-01 FIX: Thread lock for sync operations
+        self._sync_lock = Lock()
 
     @property
     def provider_name(self) -> str:
@@ -150,6 +156,15 @@ class S3Provider(SyncProvider):
             self._set_status(SyncStatus.UNAVAILABLE, "S3 not configured")
             return False
 
+        # SEC-03 FIX: Validate endpoint URL
+        parsed = urlparse(self._config.endpoint_url)
+        if parsed.scheme not in ('https', 'http'):
+            self._set_status(SyncStatus.ERROR, f"Invalid endpoint scheme: {parsed.scheme}")
+            return False
+
+        if parsed.scheme == 'http':
+            logger.warning(f"Insecure HTTP endpoint: {parsed.netloc}")
+
         self._set_status(SyncStatus.CONNECTING)
 
         try:
@@ -164,7 +179,8 @@ class S3Provider(SyncProvider):
             # Verify connection by checking bucket existence
             self._client.head_bucket(Bucket=self._config.bucket_name)
 
-            logger.info(f"Connected to S3: {self._config.endpoint_url}")
+            # SEC-03 FIX: Log only host, not full URL
+            logger.info(f"Connected to S3: {parsed.netloc}")
             self._set_status(SyncStatus.CONNECTED)
 
             # Load local version tracking
@@ -281,72 +297,74 @@ class S3Provider(SyncProvider):
             logger.warning("S3 not connected")
             return False
 
-        local_file = self.get_local_path(filename)
-        s3_key = self._config.prefix + filename
+        # BUG-01 FIX: Use lock for thread safety
+        with self._sync_lock:
+            local_file = self.get_local_path(filename)
+            s3_key = self._config.prefix + filename
 
-        try:
-            # Check if remote file exists
             try:
-                response = self._client.get_object(
-                    Bucket=self._config.bucket_name,
-                    Key=s3_key
-                )
-            except ClientError as e:
-                if e.response['Error']['Code'] == 'NoSuchKey':
-                    logger.warning(f"S3 file not found: {s3_key}")
-                    return False
-                raise
+                # Check if remote file exists
+                try:
+                    response = self._client.get_object(
+                        Bucket=self._config.bucket_name,
+                        Key=s3_key
+                    )
+                except ClientError as e:
+                    if e.response['Error']['Code'] == 'NoSuchKey':
+                        logger.warning(f"S3 file not found: {s3_key}")
+                        return False
+                    raise
 
-            remote_content = response['Body'].read()
-            remote_hash = response.get('Metadata', {}).get('content_hash', '')
+                remote_content = response['Body'].read()
+                remote_hash = response.get('Metadata', {}).get('content_hash', '')
 
-            if not local_file.exists():
-                # No local file, direct write
-                with open(local_file, 'wb') as f:
-                    f.write(remote_content)
-                    f.flush()
-                    os.fsync(f.fileno())
+                if not local_file.exists():
+                    # No local file, direct write
+                    with open(local_file, 'wb') as f:
+                        f.write(remote_content)
+                        f.flush()
+                        os.fsync(f.fileno())
 
-                self._local_versions[filename] = remote_hash
-                self._save_local_versions()
+                    self._local_versions[filename] = remote_hash
+                    self._save_local_versions()
 
-                logger.info(f"Synced from S3 (new file): {filename}")
-                return True
+                    logger.info(f"Synced from S3 (new file): {filename}")
+                    return True
 
-            if not resolve_conflicts:
-                # Direct overwrite
-                with open(local_file, 'wb') as f:
-                    f.write(remote_content)
-                    f.flush()
-                    os.fsync(f.fileno())
+                if not resolve_conflicts:
+                    # Direct overwrite
+                    with open(local_file, 'wb') as f:
+                        f.write(remote_content)
+                        f.flush()
+                        os.fsync(f.fileno())
 
-                self._local_versions[filename] = remote_hash
-                self._save_local_versions()
+                    self._local_versions[filename] = remote_hash
+                    self._save_local_versions()
 
-                logger.info(f"Synced from S3 (overwrite): {filename}")
-                return True
+                    logger.info(f"Synced from S3 (overwrite): {filename}")
+                    return True
 
-            # Conflict resolution
-            if filename == self.SOURCES_FILE:
-                return self._merge_sources_json(local_file, remote_content)
-            elif filename == self.PROGRESS_FILE:
-                return self._merge_progress_dat(local_file, remote_content)
-            else:
-                # For other files, use remote version
-                with open(local_file, 'wb') as f:
-                    f.write(remote_content)
-                    f.flush()
-                    os.fsync(f.fileno())
+                # Conflict resolution
+                if filename == self.SOURCES_FILE:
+                    return self._merge_sources_json(local_file, remote_content)
+                elif filename == self.PROGRESS_FILE:
+                    return self._merge_progress_dat(local_file, remote_content)
+                else:
+                    # For other files, use remote version
+                    with open(local_file, 'wb') as f:
+                        f.write(remote_content)
+                        f.flush()
+                        os.fsync(f.fileno())
 
-                self._local_versions[filename] = remote_hash
-                self._save_local_versions()
+                    self._local_versions[filename] = remote_hash
+                    self._save_local_versions()
 
                 logger.info(f"Synced from S3: {filename}")
                 return True
 
-        except Exception as e:
-            logger.error(f"Failed to sync from S3: {e}")
-            return False
+            except Exception as e:
+                logger.error(f"Failed to sync from S3: {e}")
+                return False
 
     def _merge_sources_json(self, local_file: Path, remote_content: bytes) -> bool:
         """Merge sources.json with remote content"""
