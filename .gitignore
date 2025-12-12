@@ -5,6 +5,12 @@ weasel/
 squirrel/
 rime-luna-pinyin/
 
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
 # Environment and secrets
 .env
 .env.*

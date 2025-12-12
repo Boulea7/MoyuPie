@@ -6,6 +6,73 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.8.0] - 2025-12-12
+
+### Added
+- **Multi-Cloud Sync Provider Architecture**:
+  - New `cloud_sync/base/` module with abstract `SyncProvider` class (~210 lines)
+  - Defines: `SyncDirection`, `SyncStatus` enums
+  - Provider interface: `connect()`, `disconnect()`, `start_watching()`, `sync_to_cloud()`, `sync_from_cloud()`
+
+- **iCloud Provider** (refactored):
+  - `providers/icloud_provider.py`: iCloud implementation as SyncProvider (~400 lines)
+  - Wraps watchdog-based file monitoring
+  - Directory: `~/Library/Mobile Documents/com~apple~CloudDocs/MoyuPie/`
+
+- **OneDrive Provider**:
+  - `providers/onedrive_provider.py`: OneDrive sync support (~400 lines)
+  - Auto-detects OneDrive directory on Windows and macOS
+  - Supports personal and business accounts
+  - Directory: `OneDrive/MoyuPie/`
+
+- **Google Drive Provider**:
+  - `providers/googledrive_provider.py`: Google Drive sync support (~380 lines)
+  - Auto-detects Google Drive client folder
+  - Supports CloudStorage folder on macOS
+  - Directory: `Google Drive/MoyuPie/`
+
+- **S3/MinIO Provider**:
+  - `providers/s3_provider.py`: S3-compatible object storage sync (~460 lines)
+  - Supports AWS S3, MinIO, DigitalOcean Spaces, Backblaze B2
+  - API-based polling (no real-time watching)
+  - Configurable: endpoint, bucket, region, prefix, credentials
+  - Version tracking with content hash
+  - Dependency: `boto3>=1.28.0`
+
+- **Cloud Sync GUI Settings**:
+  - `dialogs/cloud_sync_dialog.py`: Cloud sync configuration dialog (~500 lines)
+  - Provider selection: iCloud, OneDrive, Google Drive, S3/MinIO
+  - S3 configuration form (endpoint, bucket, credentials)
+  - Connection test with async threading
+  - Settings persistence in `~/.moyupie/cloud_sync_settings.json`
+  - Menu: Tools → Cloud Sync Settings...
+
+- **F109: Source Switching Visual Feedback**:
+  - `source_switcher.lua`: Added visual feedback for source switching
+  - Shows "📚 Source Name (index/total)" after switch
+  - Configurable feedback duration (default: 2 seconds)
+  - New functions: `get_switch_feedback()`, `clear_feedback()`
+
+### Changed
+- **Cloud Sync Architecture**:
+  - Modular provider pattern for extensibility
+  - Each provider implements `SyncProvider` interface
+  - Shared conflict resolution across all providers
+  - Whitelist-based file filtering (sources.json, progress.dat, config.txt)
+
+- **GUI Updates**:
+  - Added "Tools" menu to menu bar
+  - Version display updated to v1.8.0
+
+### Technical Notes
+- All filesystem providers use watchdog for real-time monitoring
+- S3 provider uses polling-based sync (no realtime)
+- Atomic file writes with fsync for all providers
+- Connection tests run in background threads to prevent UI blocking
+- Provider settings stored separately from sync data
+
+---
+
 ## [1.7.0] - 2025-12-12
 
 ### Added

@@ -4,6 +4,7 @@ GUI application for configuring MoyuPie RIME extension
 
 v1.5.0: Multi-source management with F105-GUI
 v1.6.0: Added webpage sources (F203) and dark mode support
+v1.8.0: Cloud sync settings with multi-provider support
 """
 
 import sys
@@ -162,14 +163,14 @@ class MoyuPieConfigApp(QMainWindow):
         info_layout.addWidget(self.rime_info_label)
 
         # Version info
-        version_label = QLabel("MoyuPie v1.7.0-alpha")
+        version_label = QLabel("MoyuPie v1.8.0")
         version_label.setStyleSheet("color: gray; font-size: 10px;")
         info_layout.addWidget(version_label)
 
         layout.addLayout(info_layout)
 
     def init_menu_bar(self):
-        """Initialize menu bar with theme switcher (v1.6.0)"""
+        """Initialize menu bar with theme switcher (v1.6.0) and cloud sync (v1.8.0)"""
         menubar = self.menuBar()
 
         # View menu
@@ -213,6 +214,14 @@ class MoyuPieConfigApp(QMainWindow):
             "system": system_action
         }
 
+        # v1.8.0: Tools menu
+        tools_menu = menubar.addMenu("Tools")
+
+        # Cloud Sync action
+        cloud_sync_action = tools_menu.addAction("Cloud Sync Settings...")
+        cloud_sync_action.setToolTip("Configure cloud sync providers")
+        cloud_sync_action.triggered.connect(self.show_cloud_sync_dialog)
+
         logger.info(f"Menu bar initialized, current theme: {current_theme} (effective: {effective_theme})")
 
     def switch_theme(self, theme: str):
@@ -242,6 +251,26 @@ class MoyuPieConfigApp(QMainWindow):
             action.setChecked(key == theme)
 
         logger.info(f"Theme switched to: {theme} (effective: {effective_theme})")
+
+    def show_cloud_sync_dialog(self):
+        """Show cloud sync settings dialog (v1.8.0)"""
+        from dialogs.cloud_sync_dialog import CloudSyncDialog
+
+        dialog = CloudSyncDialog(self)
+        if dialog.exec():
+            settings = dialog.get_settings()
+            provider = settings.get('provider', 'none')
+
+            if provider != 'none':
+                QMessageBox.information(
+                    self,
+                    "Cloud Sync Configured",
+                    f"Cloud sync configured with {dialog.PROVIDER_NAMES.get(provider, provider)}.\n\n"
+                    "Sync will be active when the app starts."
+                )
+                logger.info(f"Cloud sync configured: {provider}")
+            else:
+                logger.info("Cloud sync disabled")
 
     def _on_source_switched(self, source_id: str):
         """Handle source switch event"""
@@ -378,7 +407,7 @@ def main():
 
     # Set application info
     app.setApplicationName("MoyuPie")
-    app.setApplicationVersion("1.7.0-alpha")  # FUNC-01 FIX: Updated to match actual version
+    app.setApplicationVersion("1.8.0")
 
     # v1.7.0: TECH-DEBT-002 FIX - Cleanup old temp files
     cleanup_temp_files()
