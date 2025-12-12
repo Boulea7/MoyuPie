@@ -1,7 +1,7 @@
 -- ============================================================
 -- MoyuPie - Source Switcher Module (F109)
 -- Hotkey-based content source switching with ring navigation
--- v1.5.0
+-- v1.8.0: Added visual feedback for source switching
 -- ============================================================
 
 local config_io = require("moyupie.lua.core.config_io")
@@ -22,6 +22,11 @@ M.current_index = 1
 
 -- Last known active source ID
 M.active_source_id = nil
+
+-- F109+ Visual feedback (v1.8.0)
+M.last_switch_time = 0      -- os.time() when last switch occurred
+M.last_switch_source = nil  -- Name of the switched source
+M.feedback_duration = 2     -- Seconds to show feedback
 
 -- ============================================================
 -- Source Order Management
@@ -362,6 +367,10 @@ function M.switch_to_source(source_id, env)
             M.current_index = idx
         end
 
+        -- F109+ Visual feedback (v1.8.0)
+        M.last_switch_time = os.time()
+        M.last_switch_source = source.name
+
         logger.info("Switched to source: %s (%s)", source.name, source_id)
 
         -- Note: Notification to user would require env access
@@ -487,6 +496,34 @@ end
 -- @return number Number of available sources
 function M.get_source_count()
     return #M.source_order
+end
+
+--- Get visual feedback message for source switch (F109+ v1.8.0)
+-- Returns a message if a recent switch occurred, nil otherwise
+-- @return string|nil Feedback message like "📚 Novel A (2/5)"
+function M.get_switch_feedback()
+    if not M.last_switch_source then
+        return nil
+    end
+
+    local elapsed = os.time() - M.last_switch_time
+    if elapsed > M.feedback_duration then
+        -- Feedback expired, clear the state
+        M.last_switch_source = nil
+        return nil
+    end
+
+    -- Format: "📚 Source Name (index/total)"
+    local total = #M.source_order
+    local index = M.current_index
+    return string.format("📚 %s (%d/%d)", M.last_switch_source, index, total)
+end
+
+--- Clear visual feedback manually
+-- Call this after displaying the feedback
+function M.clear_feedback()
+    M.last_switch_source = nil
+    M.last_switch_time = 0
 end
 
 -- Initialize on module load
