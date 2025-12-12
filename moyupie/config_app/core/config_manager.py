@@ -3,11 +3,12 @@ MoyuPie - Configuration Manager Module
 Manages reading and writing configuration files compatible with Lua side
 
 Configuration Architecture:
-- config.txt: Current active source config (17-line format, read by Lua)
+- config.txt: Current active source config (19-line format, read by Lua)
 - sources.json: All content sources metadata (managed by Python, v1.4.0+)
 
 v1.5.0: Extended to 14-line format for F109 (source switching hotkey)
 v1.7.0: Extended to 17-line format for jump navigation
+v1.9.0: Extended to 19-line format for rhythm simulation (F207)
 """
 
 import os
@@ -41,8 +42,12 @@ DEFAULT_JUMP_FORWARD_KEY = "Control+Shift+j"
 DEFAULT_JUMP_BACKWARD_KEY = "Control+Shift+k"
 DEFAULT_JUMP_DISTANCE = 1000
 
-# Config file line count (v1.7.0: extended from 14 to 17 for jump feature)
-CONFIG_LINE_COUNT = 17
+# Default rhythm simulation settings (v1.9.0+)
+DEFAULT_RHYTHM_ENABLED = False
+DEFAULT_RHYTHM_SKIP_COUNT = 2
+
+# Config file line count (v1.9.0: extended from 17 to 19 for rhythm feature)
+CONFIG_LINE_COUNT = 19
 
 
 def _atomic_replace(src_path: Path, dst_path: Path) -> bool:
@@ -638,9 +643,9 @@ def get_config_info() -> dict:
 
 def read_full_config_lines() -> Optional[List[str]]:
     """
-    Read config.txt as raw lines (14-line format used by Lua side).
+    Read config.txt as raw lines (19-line format used by Lua side, v1.9.0).
 
-    Config.txt format (14 lines, v1.5.0):
+    Config.txt format (19 lines, v1.9.0):
         Line 1:  offset (reading source byte offset)
         Line 2:  content_file (current reading source path)
         Line 3:  speed
@@ -651,10 +656,15 @@ def read_full_config_lines() -> Optional[List[str]]:
         Line 8:  reread_key
         Line 9:  log_enabled (0/1)
         Line 10: log_file
-        Line 11: content_source_type (txt/rss)
+        Line 11: content_source_type (txt/rss/webpage)
         Line 12: rss_url
         Line 13: switch_source_key (v1.5.0, e.g., "Control+n")
         Line 14: source_order (v1.5.0, comma-separated source IDs)
+        Line 15: jump_forward_key (v1.7.0)
+        Line 16: jump_backward_key (v1.7.0)
+        Line 17: jump_distance (v1.7.0)
+        Line 18: rhythm_enabled (v1.9.0, 0/1)
+        Line 19: rhythm_skip_count (v1.9.0, 1-5)
 
     Returns:
         List of config lines, or None if file doesn't exist
@@ -677,7 +687,7 @@ def read_full_config_lines() -> Optional[List[str]]:
 
 def write_full_config_lines(lines: List[str]) -> bool:
     """
-    Write config.txt as raw lines (14-line format) using atomic write.
+    Write config.txt as raw lines (19-line format, v1.9.0) using atomic write.
 
     Args:
         lines: List of CONFIG_LINE_COUNT config lines
@@ -988,7 +998,7 @@ def switch_source(source_id: str) -> bool:
     # Update config.txt FIRST (Lua side reads this)
     config_lines = read_full_config_lines()
     if config_lines is None:
-        # No existing config, create default 17-line config (v1.7.0)
+        # No existing config, create default 19-line config (v1.9.0)
         config_lines = [
             f"{source.progress}\n",      # Line 1: offset
             f"{source.path}\n",          # Line 2: content_file
@@ -1006,7 +1016,9 @@ def switch_source(source_id: str) -> bool:
             f"{source_order}\n",          # Line 14: source_order (v1.5.0)
             f"{DEFAULT_JUMP_FORWARD_KEY}\n",   # Line 15: jump_forward_key (v1.7.0)
             f"{DEFAULT_JUMP_BACKWARD_KEY}\n",  # Line 16: jump_backward_key (v1.7.0)
-            f"{DEFAULT_JUMP_DISTANCE}\n"       # Line 17: jump_distance (v1.7.0)
+            f"{DEFAULT_JUMP_DISTANCE}\n",      # Line 17: jump_distance (v1.7.0)
+            f"{'1' if DEFAULT_RHYTHM_ENABLED else '0'}\n",  # Line 18: rhythm_enabled (v1.9.0)
+            f"{DEFAULT_RHYTHM_SKIP_COUNT}\n"   # Line 19: rhythm_skip_count (v1.9.0)
         ]
     else:
         # Update only the source-specific fields, preserve others
@@ -1020,14 +1032,18 @@ def switch_source(source_id: str) -> bool:
         # Update Line 14: source_order
         if len(config_lines) > 13:
             config_lines[13] = f"{source_order}\n"
-        # Ensure Lines 15-17 exist (v1.7.0 backward compatibility)
-        while len(config_lines) < 17:
+        # Ensure Lines 15-19 exist (v1.9.0 backward compatibility)
+        while len(config_lines) < 19:
             if len(config_lines) == 14:
                 config_lines.append(f"{DEFAULT_JUMP_FORWARD_KEY}\n")
             elif len(config_lines) == 15:
                 config_lines.append(f"{DEFAULT_JUMP_BACKWARD_KEY}\n")
             elif len(config_lines) == 16:
                 config_lines.append(f"{DEFAULT_JUMP_DISTANCE}\n")
+            elif len(config_lines) == 17:
+                config_lines.append(f"{'1' if DEFAULT_RHYTHM_ENABLED else '0'}\n")
+            elif len(config_lines) == 18:
+                config_lines.append(f"{DEFAULT_RHYTHM_SKIP_COUNT}\n")
 
 
     # Write config.txt first - if this fails, don't update sources.json
@@ -1114,3 +1130,68 @@ def migrate_legacy_config() -> bool:
         logger.info(f"Migrated legacy config to source: {name} (progress={legacy_progress})")
     return success
 
+
+# ============================================================
+# Rhythm Simulation Configuration (v1.9.0, F207)
+# ============================================================
+
+def read_rhythm_config() -> dict:
+    """
+    Read rhythm simulation configuration.
+
+    Returns:
+        Dictionary with:
+        - enabled: bool (default: False)
+        - skip_count: int (default: 2)
+    """
+    config_lines = read_full_config_lines()
+    if config_lines is None or len(config_lines) < 19:
+        return {
+            'enabled': DEFAULT_RHYTHM_ENABLED,
+            'skip_count': DEFAULT_RHYTHM_SKIP_COUNT
+        }
+
+    try:
+        enabled = config_lines[17].strip() == '1'
+        skip_count = int(config_lines[18].strip()) if config_lines[18].strip() else DEFAULT_RHYTHM_SKIP_COUNT
+        return {
+            'enabled': enabled,
+            'skip_count': skip_count
+        }
+    except (ValueError, IndexError):
+        return {
+            'enabled': DEFAULT_RHYTHM_ENABLED,
+            'skip_count': DEFAULT_RHYTHM_SKIP_COUNT
+        }
+
+
+def write_rhythm_config(enabled: bool, skip_count: int) -> bool:
+    """
+    Write rhythm simulation configuration.
+
+    Args:
+        enabled: Whether rhythm simulation is enabled
+        skip_count: Number of inputs to skip (1-5)
+
+    Returns:
+        True if successful
+    """
+    config_lines = read_full_config_lines()
+    if config_lines is None:
+        logger.error("Cannot write rhythm config: no config file")
+        return False
+
+    # Ensure we have at least 19 lines
+    while len(config_lines) < 19:
+        if len(config_lines) == 17:
+            config_lines.append(f"{'1' if DEFAULT_RHYTHM_ENABLED else '0'}\n")
+        elif len(config_lines) == 18:
+            config_lines.append(f"{DEFAULT_RHYTHM_SKIP_COUNT}\n")
+        else:
+            config_lines.append("\n")
+
+    # Update rhythm settings
+    config_lines[17] = f"{'1' if enabled else '0'}\n"
+    config_lines[18] = f"{skip_count}\n"
+
+    return write_full_config_lines(config_lines)

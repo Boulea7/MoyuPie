@@ -1,10 +1,11 @@
 -- ============================================================
--- MoyuPie - RIME Filter & Processor Entry Module (v1.7.0)
+-- MoyuPie - RIME Filter & Processor Entry Module (v1.9.0)
 -- Integrates dual-source camouflage, backspace reread, mode switch
 -- Adds customizable hotkeys (F108), reading log (F202)
 -- Adds multi-source management (F105) and punctuation matching (F106)
 -- Adds hotkey source switching (F109)
 -- Adds jump navigation (v1.7.0)
+-- Adds rhythm simulation (v1.9.0, F207)
 -- ============================================================
 
 local platform = require("moyupie.lua.core.platform")
@@ -36,7 +37,13 @@ local kNoop = 2
 local ENV_KEYS = {
     SPEED = "speed",
     COMMIT_NOTIFIER = "commit_notifier",
-    INITIALIZED = "moyupie_initialized"
+    INITIALIZED = "moyupie_initialized",
+    -- v1.9.0: Rhythm simulation state
+    RHYTHM_ENABLED = "rhythm_enabled",
+    RHYTHM_SKIP_COUNT = "rhythm_skip_count",
+    RHYTHM_LAST_UPDATE_LEN = "rhythm_last_update_len",
+    RHYTHM_CACHED_DISPLAY = "rhythm_cached_display",
+    RHYTHM_CACHED_OUTPUT = "rhythm_cached_output"
 }
 
 -- Punctuation boundaries for intelligent line breaking (F106)
@@ -141,7 +148,7 @@ function M.init(env)
         level = logger.LEVEL.DEBUG
     })
 
-    logger.info("MoyuPie v1.7.0 initializing...")
+    logger.info("MoyuPie v1.9.0 initializing...")
 
     -- Read configuration
     local config = config_io.read_config()
@@ -160,7 +167,9 @@ function M.init(env)
             log_file = "",
             jump_forward_key = "Control+Shift+j",  -- v1.7.0
             jump_backward_key = "Control+Shift+k", -- v1.7.0
-            jump_distance = 1000                    -- v1.7.0
+            jump_distance = 1000,                   -- v1.7.0
+            rhythm_enabled = false,                 -- v1.9.0
+            rhythm_skip_count = 2                   -- v1.9.0
         }
     end
 
@@ -182,6 +191,17 @@ function M.init(env)
 
     -- Store speed in environment
     env[ENV_KEYS.SPEED] = config.speed or 1
+
+    -- v1.9.0: Store rhythm configuration in environment
+    env[ENV_KEYS.RHYTHM_ENABLED] = config.rhythm_enabled or false
+    env[ENV_KEYS.RHYTHM_SKIP_COUNT] = config.rhythm_skip_count or 2
+    env[ENV_KEYS.RHYTHM_LAST_UPDATE_LEN] = 0
+    env[ENV_KEYS.RHYTHM_CACHED_DISPLAY] = nil
+    env[ENV_KEYS.RHYTHM_CACHED_OUTPUT] = nil
+
+    if env[ENV_KEYS.RHYTHM_ENABLED] then
+        logger.info("Rhythm simulation enabled: skip_count=%d", env[ENV_KEYS.RHYTHM_SKIP_COUNT])
+    end
 
     -- F108: Configure customizable hotkeys
     mode_switcher.set_hotkey(config.mode_switch_key)
@@ -275,6 +295,11 @@ local function on_commit(ctx, env)
     -- Clear query cache
     query_cache = {}
     cache_keys_order = {}
+
+    -- v1.9.0: Reset rhythm state on commit
+    env[ENV_KEYS.RHYTHM_LAST_UPDATE_LEN] = 0
+    env[ENV_KEYS.RHYTHM_CACHED_DISPLAY] = nil
+    env[ENV_KEYS.RHYTHM_CACHED_OUTPUT] = nil
 
     -- Save progress atomically
     if dual_source_mgr then
@@ -382,14 +407,56 @@ function M.func(input, env)
     logger.debug("Input: %s (len=%d), requesting %d chars",
         input_text, input_len, request_len)
 
-    -- F106: Query extra text for punctuation boundary adjustment
-    -- Request 1.2x text to search for sentence-ending punctuation
-    local fetch_len = math.floor(request_len * 1.2)
-    local raw_display_text, raw_output_text = query_text(fetch_len)
+    -- v1.9.0: Rhythm simulation (F207)
+    -- Skip content update if within rhythm skip count
+    local rhythm_enabled = env[ENV_KEYS.RHYTHM_ENABLED]
+    local rhythm_skip_count = env[ENV_KEYS.RHYTHM_SKIP_COUNT] or 2
+    local last_update_len = env[ENV_KEYS.RHYTHM_LAST_UPDATE_LEN] or 0
 
-    -- Adjust boundaries to end at punctuation marks
-    local display_text = adjust_chunk_boundary(raw_display_text, request_len)
-    local output_text = adjust_chunk_boundary(raw_output_text, request_len)
+    local display_text, output_text
+
+    if rhythm_enabled and input_len > 0 then
+        local delta = input_len - last_update_len
+
+        -- Use cached content if within skip count
+        if delta > 0 and delta < rhythm_skip_count then
+            display_text = env[ENV_KEYS.RHYTHM_CACHED_DISPLAY]
+            output_text = env[ENV_KEYS.RHYTHM_CACHED_OUTPUT]
+
+            if display_text then
+                logger.debug("Rhythm: using cached content (delta=%d, skip=%d)",
+                    delta, rhythm_skip_count)
+            end
+        end
+
+        -- Update content if no cache or exceeded skip count
+        if not display_text or display_text == "" then
+            -- F106: Query extra text for punctuation boundary adjustment
+            -- Request 1.2x text to search for sentence-ending punctuation
+            local fetch_len = math.floor(request_len * 1.2)
+            local raw_display_text, raw_output_text = query_text(fetch_len)
+
+            -- Adjust boundaries to end at punctuation marks
+            display_text = adjust_chunk_boundary(raw_display_text, request_len)
+            output_text = adjust_chunk_boundary(raw_output_text, request_len)
+
+            -- Cache content for rhythm simulation
+            env[ENV_KEYS.RHYTHM_LAST_UPDATE_LEN] = input_len
+            env[ENV_KEYS.RHYTHM_CACHED_DISPLAY] = display_text
+            env[ENV_KEYS.RHYTHM_CACHED_OUTPUT] = output_text
+
+            logger.debug("Rhythm: updated content (new_len=%d)", input_len)
+        end
+    else
+        -- Non-rhythm mode: always fetch fresh content
+        -- F106: Query extra text for punctuation boundary adjustment
+        local fetch_len = math.floor(request_len * 1.2)
+        local raw_display_text, raw_output_text = query_text(fetch_len)
+
+        -- Adjust boundaries to end at punctuation marks
+        display_text = adjust_chunk_boundary(raw_display_text, request_len)
+        output_text = adjust_chunk_boundary(raw_output_text, request_len)
+    end
 
     -- Create custom candidate
     if display_text and display_text ~= "" then
@@ -456,6 +523,15 @@ end
 -- Processor Functions (for RIME lua_processor registration)
 -- ============================================================
 
+--- Helper function to reset rhythm simulation state (v1.9.0)
+-- Called when content changes (mode switch, reread, source switch, jump)
+-- @param env table RIME environment object
+local function reset_rhythm_state(env)
+    env[ENV_KEYS.RHYTHM_LAST_UPDATE_LEN] = 0
+    env[ENV_KEYS.RHYTHM_CACHED_DISPLAY] = nil
+    env[ENV_KEYS.RHYTHM_CACHED_OUTPUT] = nil
+end
+
 --- Combined processor handling both backspace and mode switch
 -- Register as: lua_processor@*moyupie_processor
 -- Uses dynamic hotkeys from F108 configuration
@@ -488,6 +564,9 @@ function M.processor(key_event, env)
             query_cache = {}
             cache_keys_order = {}
 
+            -- v1.9.0: Reset rhythm state on mode switch
+            reset_rhythm_state(env)
+
             -- Refresh UI
             local context = env.engine.context
             if context then
@@ -512,6 +591,8 @@ function M.processor(key_event, env)
                         logger.info("Reread triggered")
                         query_cache = {}
                         cache_keys_order = {}
+                        -- v1.9.0: Reset rhythm state on reread
+                        reset_rhythm_state(env)
                         context:refresh_non_confirmed_composition()
                         return kAccepted
                     end
@@ -540,6 +621,9 @@ function M.processor(key_event, env)
                 query_cache = {}
                 cache_keys_order = {}
 
+                -- v1.9.0: Reset rhythm state on source switch
+                reset_rhythm_state(env)
+
                 -- Refresh UI
                 local context = env.engine.context
                 if context then
@@ -563,6 +647,9 @@ function M.processor(key_event, env)
             query_cache = {}
             cache_keys_order = {}
 
+            -- v1.9.0: Reset rhythm state on jump
+            reset_rhythm_state(env)
+
             -- Refresh UI
             local context = env.engine.context
             if context then
@@ -581,6 +668,9 @@ function M.processor(key_event, env)
             -- Clear cache to show new content
             query_cache = {}
             cache_keys_order = {}
+
+            -- v1.9.0: Reset rhythm state on jump
+            reset_rhythm_state(env)
 
             -- Refresh UI
             local context = env.engine.context

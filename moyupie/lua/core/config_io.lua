@@ -151,7 +151,7 @@ function M.atomic_write(path, content)
 end
 
 --- Read configuration file
--- Config file format (line-based, v1.7.0: 17 lines):
+-- Config file format (line-based, v1.9.0: 19 lines):
 --   Line 1: initial offset (number)
 --   Line 2: content file path / reading_file (string)
 --   Line 3: speed multiplier (number)
@@ -169,6 +169,8 @@ end
 --   Line 15: jump_forward_key - hotkey for jumping forward (v1.7.0, default: Control+Shift+j)
 --   Line 16: jump_backward_key - hotkey for jumping backward (v1.7.0, default: Control+Shift+k)
 --   Line 17: jump_distance - distance in bytes to jump (v1.7.0, default: 1000)
+--   Line 18: rhythm_enabled - 0 or 1 for rhythm simulation (v1.9.0, default: 0)
+--   Line 19: rhythm_skip_count - inputs to skip before updating content (v1.9.0, default: 2)
 -- @return table|nil Configuration table
 function M.read_config()
     local path = platform.get_config_path(CONFIG_FILE)
@@ -283,12 +285,24 @@ function M.read_config()
         config.jump_distance = 1000
     end
 
+    -- Line 18: rhythm enabled (v1.9.0, optional, default: 0)
+    line = f:read("*l")
+    config.rhythm_enabled = (tonumber(line) or 0) == 1
+
+    -- Line 19: rhythm skip count (v1.9.0, optional, default: 2)
+    line = f:read("*l")
+    if line and line ~= "" then
+        config.rhythm_skip_count = tonumber(line) or 2
+    else
+        config.rhythm_skip_count = 2
+    end
+
     f:close()
     return config
 end
 
 --- Write configuration file
--- @param config table Configuration with all fields (17 lines, v1.7.0)
+-- @param config table Configuration with all fields (19 lines, v1.9.0)
 -- @return boolean Success status
 function M.write_config(config)
     local path = platform.get_config_path(CONFIG_FILE)
@@ -299,7 +313,7 @@ function M.write_config(config)
     -- Ensure directory exists
     platform.ensure_dir(platform.get_moyupie_dir())
 
-    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%d\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n",
+    local content = string.format("%d\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n%d\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\n%d\n",
         config.offset or 0,
         config.content_file or "",
         config.speed or 1,
@@ -316,7 +330,9 @@ function M.write_config(config)
         config.source_order or "",                   -- v1.5.0: Line 14
         config.jump_forward_key or "Control+Shift+j",  -- v1.7.0: Line 15
         config.jump_backward_key or "Control+Shift+k", -- v1.7.0: Line 16
-        tostring(config.jump_distance or 1000)         -- v1.7.0: Line 17
+        tostring(config.jump_distance or 1000),        -- v1.7.0: Line 17
+        config.rhythm_enabled and 1 or 0,              -- v1.9.0: Line 18
+        config.rhythm_skip_count or 2                  -- v1.9.0: Line 19
     )
 
     local write_ok = M.atomic_write(path, content)

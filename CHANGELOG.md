@@ -6,6 +6,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.9.0] - 2025-12-12
+
+### Added
+- **Rhythm Simulation Feature (F207)**:
+  - New typing rhythm simulation to enhance disguise mode
+  - Skip-count state machine: delays content updates by N input events
+  - Configurable skip count (1-5 inputs) via GUI settings
+  - Makes candidate updates feel more natural, less predictable
+  - State reset on commit, mode switch, reread, source switch, and jump
+
+- **GUI Rhythm Settings**:
+  - Added "Rhythm" row in Active Source Settings group
+  - Enable/disable checkbox with tooltip
+  - Skip count spinbox (1-5 inputs suffix)
+  - Settings load/save integration with config.txt
+
+### Changed
+- **Config Format Extended to 19 Lines (v1.9.0)**:
+  - Line 18: `rhythm_enabled` (0 or 1)
+  - Line 19: `rhythm_skip_count` (1-5)
+  - Backward compatible: missing lines default to disabled
+
+- **Lua Implementation**:
+  - Added `ENV_KEYS` for rhythm state management
+  - Modified `M.func()` with rhythm caching logic
+  - Added `reset_rhythm_state()` helper function
+  - Updated `M.init()` to load rhythm config
+
+- **Python Implementation**:
+  - Added `read_rhythm_config()` and `write_rhythm_config()` functions
+  - Updated `CONFIG_LINE_COUNT` from 17 to 19
+  - GUI version updated to v1.9.0
+
+### Fixed
+- **CONFIG_LINE_COUNT Mismatch**: Fixed critical bug where CONFIG_LINE_COUNT remained at 17 instead of 19, causing rhythm config read/write failures
+
+### Technical Notes
+- Rhythm simulation uses skip-count pattern (not timing delays) due to librime-lua sync constraints
+- Cached content is stored in RIME environment for state persistence across filter calls
+- All rhythm state resets are synchronized with query cache clearing
+
+---
+
 ## [1.8.0] - 2025-12-12
 
 ### Added

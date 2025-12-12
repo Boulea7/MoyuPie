@@ -5,6 +5,7 @@ GUI application for configuring MoyuPie RIME extension
 v1.5.0: Multi-source management with F105-GUI
 v1.6.0: Added webpage sources (F203) and dark mode support
 v1.8.0: Cloud sync settings with multi-provider support
+v1.9.0: Rhythm simulation settings (F207)
 """
 
 import sys
@@ -14,7 +15,8 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QDoubleSpinBox, QPushButton,
-    QFormLayout, QMessageBox, QGroupBox, QProgressBar
+    QFormLayout, QMessageBox, QGroupBox, QProgressBar,
+    QCheckBox, QSpinBox  # v1.9.0: For rhythm settings
 )
 from PySide6.QtCore import Qt
 
@@ -22,7 +24,8 @@ from core.config_manager import (
     read_config, save_config, get_effective_offset,
     calculate_percentage, calculate_offset, get_config_path,
     clear_progress, get_active_source, migrate_legacy_config,
-    cleanup_temp_files  # v1.7.0: TECH-DEBT-002
+    cleanup_temp_files,  # v1.7.0: TECH-DEBT-002
+    read_rhythm_config, write_rhythm_config  # v1.9.0: F207 rhythm simulation
 )
 from core.dropbox_handler import get_dropbox_info
 
@@ -124,6 +127,25 @@ class MoyuPieConfigApp(QMainWindow):
         progress_layout.addWidget(reset_button)
         form_layout.addRow("Progress:", progress_layout)
 
+        # v1.9.0: Rhythm simulation settings (F207)
+        rhythm_layout = QHBoxLayout()
+        self.rhythm_checkbox = QCheckBox("Enable")
+        self.rhythm_checkbox.setToolTip("Simulate typing rhythm by delaying content updates")
+        self.rhythm_checkbox.toggled.connect(self._on_rhythm_toggled)
+
+        self.rhythm_spinbox = QSpinBox()
+        self.rhythm_spinbox.setMinimum(1)
+        self.rhythm_spinbox.setMaximum(5)
+        self.rhythm_spinbox.setValue(2)
+        self.rhythm_spinbox.setSuffix(" inputs")
+        self.rhythm_spinbox.setToolTip("Number of inputs to skip before updating content")
+        self.rhythm_spinbox.setEnabled(False)
+
+        rhythm_layout.addWidget(self.rhythm_checkbox)
+        rhythm_layout.addWidget(self.rhythm_spinbox)
+        rhythm_layout.addStretch()
+        form_layout.addRow("Rhythm:", rhythm_layout)
+
         layout.addWidget(settings_group)
 
         # Progress bar
@@ -163,7 +185,7 @@ class MoyuPieConfigApp(QMainWindow):
         info_layout.addWidget(self.rime_info_label)
 
         # Version info
-        version_label = QLabel("MoyuPie v1.8.0")
+        version_label = QLabel("MoyuPie v1.9.0")
         version_label.setStyleSheet("color: gray; font-size: 10px;")
         info_layout.addWidget(version_label)
 
@@ -282,6 +304,10 @@ class MoyuPieConfigApp(QMainWindow):
         # Reload configuration
         self.load_config()
 
+    def _on_rhythm_toggled(self, checked: bool):
+        """Handle rhythm checkbox toggle (v1.9.0, F207)"""
+        self.rhythm_spinbox.setEnabled(checked)
+
     def load_config(self):
         """Load existing configuration for active source"""
         # Try to get active source first
@@ -325,6 +351,12 @@ class MoyuPieConfigApp(QMainWindow):
 
             logger.info(f"Loaded legacy config: file={config.content_file}, offset={byte_offset}")
 
+        # v1.9.0: Load rhythm simulation settings
+        rhythm_config = read_rhythm_config()
+        self.rhythm_checkbox.setChecked(rhythm_config.get('enabled', False))
+        self.rhythm_spinbox.setValue(rhythm_config.get('skip_count', 2))
+        self.rhythm_spinbox.setEnabled(rhythm_config.get('enabled', False))
+
     def save_config(self):
         """Save current configuration"""
         if not self.current_file:
@@ -352,6 +384,11 @@ class MoyuPieConfigApp(QMainWindow):
             speed=speed,
             offset=offset
         )
+
+        # v1.9.0: Save rhythm simulation settings
+        rhythm_enabled = self.rhythm_checkbox.isChecked()
+        rhythm_skip_count = self.rhythm_spinbox.value()
+        write_rhythm_config(rhythm_enabled, rhythm_skip_count)
 
         if success:
             self.current_offset = offset
@@ -407,7 +444,7 @@ def main():
 
     # Set application info
     app.setApplicationName("MoyuPie")
-    app.setApplicationVersion("1.8.0")
+    app.setApplicationVersion("1.9.0")
 
     # v1.7.0: TECH-DEBT-002 FIX - Cleanup old temp files
     cleanup_temp_files()
