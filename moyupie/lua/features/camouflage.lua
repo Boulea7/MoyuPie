@@ -1,6 +1,7 @@
 -- ============================================================
 -- MoyuPie - Camouflage Module (Dual Source Manager)
 -- Manages reading source (display) and output source (commit)
+-- v1.10.0: Added sliding window optimization for large files (F201)
 -- ============================================================
 
 local platform = require("moyupie.lua.core.platform")
@@ -11,6 +12,12 @@ local M = {}
 -- Maximum UTF-8 bytes per character
 local MAX_UTF8_BACKTRACK = 6
 local DEFAULT_CHUNK_SIZE = 3000  -- PERF-002: Increased from 1000 to reduce I/O operations
+
+-- v1.10.0: Sliding window constants for large file optimization
+local MAX_WINDOW_SIZE = 65536        -- 64KB max window in memory
+local MAX_CHUNK_SIZE = 32768         -- 32KB max single read
+local LARGE_FILE_THRESHOLD = 10485760 -- 10MB threshold for large file mode
+local PRELOAD_TRIGGER = 0.75         -- Trigger window slide at 75% position
 
 --- Check if byte is UTF-8 continuation byte (10xxxxxx)
 local function is_utf8_continuation(byte)
@@ -34,6 +41,10 @@ function TextBuffer.new()
     self.chunk_size = DEFAULT_CHUNK_SIZE
     self.finished = false
     self.error_message = nil
+    -- v1.10.0: Sliding window state
+    self.is_large_file = false
+    self.window_start_byte = 0
+    self.backward_buffer = ""
     return self
 end
 
@@ -47,6 +58,10 @@ function TextBuffer:init(file_path, byte_offset, utf8_offset)
     self.error_message = nil
     self.content = ""
     self.chunk_size = DEFAULT_CHUNK_SIZE
+    -- v1.10.0: Reset sliding window state
+    self.is_large_file = false
+    self.window_start_byte = self.byte_offset
+    self.backward_buffer = ""
 
     if not file_path or file_path == "" then
         self.error_message = "No content file specified"
@@ -63,6 +78,12 @@ function TextBuffer:init(file_path, byte_offset, utf8_offset)
 
     self.file_size = f:seek("end")
     f:close()
+
+    -- v1.10.0: Detect large file and enable sliding window mode
+    if self.file_size > LARGE_FILE_THRESHOLD then
+        self.is_large_file = true
+        self.chunk_size = MAX_CHUNK_SIZE
+    end
 
     if self.byte_offset >= self.file_size then
         self.finished = true
@@ -84,9 +105,15 @@ function TextBuffer:load_chunk()
         return false
     end
 
+    -- v1.10.0: Limit chunk size for large files
+    local read_size = self.chunk_size
+    if self.is_large_file and read_size > MAX_CHUNK_SIZE then
+        read_size = MAX_CHUNK_SIZE
+    end
+
     local backtrack_start = math.max(self.byte_offset - MAX_UTF8_BACKTRACK, 0)
     f:seek("set", backtrack_start)
-    local raw = f:read(self.chunk_size + (self.byte_offset - backtrack_start))
+    local raw = f:read(read_size + (self.byte_offset - backtrack_start))
 
     if not raw or raw == "" then
         self.finished = true
@@ -116,6 +143,7 @@ function TextBuffer:load_chunk()
 
     self.byte_offset = backtrack_start + rel_start
     self.chunk_start_byte = self.byte_offset
+    self.window_start_byte = self.byte_offset  -- v1.10.0
 
     local content = raw:sub(rel_start + 1)
     local ok = content ~= "" and pcall(utf8.codes, content)
@@ -129,6 +157,12 @@ function TextBuffer:load_chunk()
     end
 
     f:close()
+
+    -- v1.10.0: Save backward buffer for reread support in large file mode
+    if self.is_large_file and self.content ~= "" then
+        self.backward_buffer = self.content
+    end
+
     self.content = content
     self.utf8_offset_in_chunk = 0
 
@@ -152,8 +186,10 @@ function TextBuffer:get_text(char_length)
 
     local end_byte = utf8.offset(self.content, self.utf8_offset_in_chunk + char_length + 1)
     if not end_byte then
-        if self.chunk_size < 100000 then
-            self.chunk_size = self.chunk_size * 10
+        -- v1.10.0: Limit expansion for large files
+        local max_expansion = self.is_large_file and MAX_WINDOW_SIZE or 100000
+        if self.chunk_size < max_expansion then
+            self.chunk_size = math.min(self.chunk_size * 2, max_expansion)
             self:load_chunk()
             start_byte = utf8.offset(self.content, self.utf8_offset_in_chunk + 1)
             end_byte = utf8.offset(self.content, self.utf8_offset_in_chunk + char_length + 1)
@@ -185,6 +221,38 @@ function TextBuffer:advance(byte_count, char_count)
         self.chunk_start_byte = self.byte_offset
         self:load_chunk()
     end
+
+    -- v1.10.0: Trigger preload at 75% window position for large files
+    if self.is_large_file then
+        local window_used = self.byte_offset - self.window_start_byte
+        local window_total = #self.content
+        if window_total > 0 and (window_used / window_total) > PRELOAD_TRIGGER then
+            self.backward_buffer = self.content
+            self.utf8_offset_in_chunk = 0
+            self.chunk_start_byte = self.byte_offset
+            self:load_chunk()
+        end
+    end
+end
+
+--- Get previous content from backward buffer (for reread feature)
+-- v1.10.0: Enables re-reading previously consumed content
+-- @param char_count number Maximum characters to retrieve
+-- @return string Previous content (may be empty if unavailable)
+function TextBuffer:reread_previous(char_count)
+    if self.backward_buffer == "" then
+        return ""
+    end
+    local len = utf8.len(self.backward_buffer) or 0
+    if len == 0 then
+        return ""
+    end
+    local start_pos = math.max(1, len - char_count + 1)
+    local start_byte = utf8.offset(self.backward_buffer, start_pos)
+    if not start_byte then
+        return self.backward_buffer
+    end
+    return self.backward_buffer:sub(start_byte)
 end
 
 function TextBuffer:seek(byte_offset, utf8_offset)
@@ -194,7 +262,10 @@ function TextBuffer:seek(byte_offset, utf8_offset)
     self.chunk_start_byte = self.byte_offset
     self.finished = self.byte_offset >= self.file_size
     self.error_message = nil
-    self.chunk_size = DEFAULT_CHUNK_SIZE
+    -- v1.10.0: Use appropriate chunk size for large files
+    self.chunk_size = self.is_large_file and MAX_CHUNK_SIZE or DEFAULT_CHUNK_SIZE
+    self.window_start_byte = self.byte_offset
+    self.backward_buffer = ""  -- Clear backward buffer on seek
 
     if not self.finished then
         self:load_chunk()
@@ -207,7 +278,8 @@ function TextBuffer:get_state()
         utf8_offset = self.utf8_offset,
         finished = self.finished,
         error_message = self.error_message,
-        file_size = self.file_size
+        file_size = self.file_size,
+        is_large_file = self.is_large_file  -- v1.10.0
     }
 end
 
