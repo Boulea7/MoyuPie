@@ -1,150 +1,62 @@
 # MoyuPie 摸鱼派
 
-> 沉浸式摸鱼输入法 - 打字即阅读，工作即摸鱼
+简体中文 · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [Русский](README.ru.md)
 
-[![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)]()
+在 [RIME](https://rime.im/) 生成的候选词前插入一段读物。比如输入 `nihao`，原首选是「你好」，速度为 1× 时就取约两个字。没有原候选时，MoyuPie 也不会显示。
 
-## 简介
+模式 | 首选文字（选中后上屏） | 候选注释
+--- | --- | ---
+普通 | 春风 | 空
+伪装（有输出内容） | 周报 | 春风
 
-MoyuPie 是一款基于 [RIME 输入法引擎](https://rime.im/) 的特殊输入法扩展。它让你在打字时，候选框第一项显示的是你正在阅读的小说/新闻等内容，选中后即可「输入」到文档中。
+**先在空白草稿里试。** 伪装模式下，输出源没有可用文字时，读物会成为上屏文字。注释是否可见取决于输入法主题。
 
-外人看来，你只是在认真打字工作，实际上你正在享受阅读时光。
+## 导入第一篇读物
 
-```
-输入: nihao
-┌──────────────────────────────────────┐
-│ 1.[小说内容]  2.你好  3.拟好  4.你号 │
-└──────────────────────────────────────┘
-     ↑
-   按空格选中，「输入」小说内容
-```
+安装带 librime-lua 的 [RIME 前端](https://rime.im/download/)，先确认能正常输入中文。下文用 `R` 表示用户目录。
 
-## 特性
+- Windows · [Weasel](https://github.com/rime/weasel) · `%APPDATA%\Rime`
+- macOS · [Squirrel](https://github.com/rime/squirrel) · `~/Library/Rime`
 
-- **沉浸式阅读** - 无缝融入日常打字流程
-- **隐蔽性强** - 外观与正常打字无异
-- **进度记忆** - 关闭重开后继续上次位置
-- **速率可调** - 根据阅读速度调整输出比例
-- **快捷控制** - 热键暂停/恢复/切换内容
-- **跨平台** - 支持 Windows 和 macOS
+在仓库根目录用 Python 3 运行配置工具（建议使用虚拟环境）。
 
-## 快速开始
-
-### 1. 安装 RIME 输入法
-
-- **Windows**: 下载安装 [小狼毫](https://rime.im/download/)
-- **macOS**: 下载安装 [鼠须管](https://rime.im/download/)
-
-### 2. 安装 MoyuPie
-
-下载 [最新版本](https://github.com/Boulea7/MoyuPie/releases)，将以下文件复制到 RIME 用户目录：
-
-```
-moyupie/lua/           →  [RIME用户目录]/lua/moyupie/
-luna_pinyin.custom.yaml →  [RIME用户目录]/
+```sh
+python -m pip install -r moyupie/config_app/requirements.txt
+python moyupie/config_app/main.py
 ```
 
-RIME 用户目录位置：
-- **Windows**: `%AppData%\Rime\`
-- **macOS**: `~/Library/Rime/`
+1. 点 **+ Add TXT**，用 **Browse...** 选择测试文件并点 **Add**。也可用 **+ Add RSS** 或 **+ Add Webpage** 导入网络内容。
+2. 选中来源，若尚未启用就点 **Switch**。在 **Active Source Settings** 调整 **Speed**（0.5–10×），点 **Save Configuration**。
+3. 检查 `R/moyupie_books/` 中的副本。主目录下的 `.moyupie/sources.json` 记录来源列表，`.moyupie/config.txt` 供 Lua 读取当前设置。
 
-### 3. 重新部署
+## 接入输入方案
 
-右键点击输入法图标，选择「重新部署」。
+仓库未附方案补丁。以下示例适用于加载 `rime.lua` 且从 `R/lua/` 查找模块的环境，未经实机验证。先备份现有配置。保留层级，把整个 `moyupie/lua/` 复制到 `R/lua/moyupie/lua/`，再把下列内容合入 `R/rime.lua`。
 
-### 4. 导入内容
+```lua
+moyupie_filter = require("moyupie.lua.moyupie")
+moyupie_keys = {
+  init = moyupie_filter.processor_init,
+  func = moyupie_filter.processor,
+  fini = moyupie_filter.processor_fini
+}
+```
 
-运行配置工具 (`moyupie/config_app/main.py`)，导入 TXT 小说文件或 RSS 源，保存后重新部署即可开始使用。
+在当前方案的 `R/<schema_id>.custom.yaml` 合并以下补丁，已有 `patch` 时只加子项。重新部署并切回该方案。
 
-> **macOS 用户注意**: 由于沙箱限制，无法直接读取 `~/Documents` 中的文件。配置工具会自动将文件复制到 `~/Library/Rime/moyupie_books/` 目录（投递箱模式）。
+```yaml
+patch:
+  "engine/filters/+": [lua_filter@moyupie_filter]
+  "engine/processors/@before 0": lua_processor@moyupie_keys
+```
 
-详细说明请参阅 [用户手册](docs/guides/USER_GUIDE.md)。
+## 验证与排查
 
-## 快捷键
+- 在空白草稿里输入拼音，核对首选和原候选。选中读物，再次输入，检查进度是否前进。若只见原候选，检查模块目录、当前方案及读物副本。
+- 默认 `Ctrl+Shift+D` 切换模式，输入串为空时按 `BackSpace` 回读。若候选正常却没有快捷键响应，检查处理器是否加载及按键冲突。
 
-| 快捷键 | 功能 | 说明 |
-|--------|------|------|
-| `Ctrl+Shift+D` | 模式切换 | 普通模式 / 伪装模式 |
-| `BackSpace` | 重读 | 空输入时按退格键回退阅读 |
+## 资料与致谢
 
-> **注意**: 快捷键仅在输入法激活状态下有效。快捷键可通过配置工具自定义。
+[文档](docs/README.md) · [贡献](CONTRIBUTING.md) · [问题](https://github.com/Boulea7/MoyuPie/issues) · [变更](CHANGELOG.md) · [Releases](https://github.com/Boulea7/MoyuPie/releases)
 
-## 文档
-
-**用户文档**:
-- [用户手册](docs/guides/USER_GUIDE.md) - 完整使用说明
-
-**开发者文档**:
-- [产品需求](docs/core/PRD.md) - 功能定义和版本规划
-- [架构设计](docs/core/DESIGN.md) - 系统设计和模块划分
-- [问题清单](docs/core/ISSUES.md) - Bug 追踪和技术债
-- [开发指南](docs/dev/DEVELOPMENT.md) - 构建和代码规范
-
-## 路线图
-
-**v1.0.0 - 基础版** (已完成)
-- [x] 本地 TXT 支持
-- [x] 基础长度匹配
-- [x] 进度记忆
-- [x] 配置工具 (PySide6)
-- [x] 速率调节
-
-**v1.1.0 - 核心功能** (已完成)
-- [x] 双源伪装模式 - 候选框显示小说，实际输出工作内容
-- [x] 退格重读 - 空输入时按退格回退阅读
-- [x] 一键模式切换 - Ctrl+Shift+D
-
-**v1.2.0 - 体验优化** (已完成)
-- [x] RSS 订阅支持
-- [x] 快捷键自定义
-- [x] 阅读日志输出
-
-**v1.3.0+ - 规划中**
-- [ ] 性能优化 (配置缓存、内容缓存)
-- [ ] 云端同步 (iCloud/OneDrive)
-- [ ] 标点智能匹配
-- [ ] 插件系统
-
-## 技术栈
-
-| 组件 | 技术 |
-|------|------|
-| 核心引擎 | [librime](https://github.com/rime/librime) (C++) |
-| Windows 前端 | [Weasel](https://github.com/rime/weasel) (C++) |
-| macOS 前端 | [Squirrel](https://github.com/rime/squirrel) (Swift) |
-| 扩展脚本 | Lua (librime-lua) |
-| 配置工具 | Python + PySide6 |
-
-## 致谢
-
-本项目基于以下开源项目：
-
-- [RIME 中州韵输入法引擎](https://rime.im/)
-- [librime](https://github.com/rime/librime)
-- [librime-lua](https://github.com/hchunhui/librime-lua)
-- [librime-lua-water](https://github.com/unfiled0/librime-lua-water) - 原始灵感来源
-
-## 贡献
-
-欢迎贡献代码、报告问题或提出建议！
-
-1. Fork 本仓库
-2. 创建功能分支 (`git checkout -b feature/amazing-feature`)
-3. 提交更改 (`git commit -m 'feat: add amazing feature'`)
-4. 推送到分支 (`git push origin feature/amazing-feature`)
-5. 创建 Pull Request
-
-请阅读 [贡献指南](CONTRIBUTING.md) 了解更多信息。
-
-## 许可证
-
-本项目基于 [GPL-3.0](LICENSE) 许可证开源。
-
-## 免责声明
-
-本软件仅供学习和娱乐目的。请合理使用，不要影响正常工作和学习。使用本软件产生的任何后果由使用者自行承担。
-
----
-
-如果这个项目对你有帮助，请给它一个 Star ⭐
+感谢 [RIME](https://rime.im/)、[librime](https://github.com/rime/librime)、[librime-lua](https://github.com/hchunhui/librime-lua)。灵感来自 [librime-lua-water](https://github.com/unfiled0/librime-lua-water)。项目采用 [GPL-3.0](LICENSE)。仅供学习娱乐，请自行确认上屏内容并承担使用责任。
