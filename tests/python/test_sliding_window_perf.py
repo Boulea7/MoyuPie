@@ -52,7 +52,7 @@ class TestDataGenerator:
         ])
 
         # 4-byte emoji characters for edge case testing
-        emoji_chars = "".join(["", "", "", "", ""])
+        emoji_chars = "\U0001f600" * 5
 
         # Build content pattern
         pattern = f"{cjk_chars}\n{emoji_chars}\n"
@@ -93,7 +93,7 @@ class TestDataGenerator:
     def generate_cjk_only_file(path: Path, size_bytes: int) -> None:
         """Generate a test file with only CJK characters (3 bytes each)"""
         # Single CJK character repeated
-        cjk_char = ""  # 3 bytes in UTF-8
+        cjk_char = "中"  # 3 bytes in UTF-8
         cjk_bytes = cjk_char.encode('utf-8')
 
         with open(path, 'wb') as f:
@@ -473,6 +473,7 @@ class TestUTF8Boundary:
         test_file = tmp_path / "cjk_test.txt"
         file_size = 1024 * 100  # 100KB
         TestDataGenerator.generate_cjk_only_file(test_file, file_size)
+        assert test_file.stat().st_size == file_size
 
         reader = MockSlidingWindowReader(test_file)
 
@@ -519,7 +520,7 @@ class TestUTF8Boundary:
         test_file = tmp_path / "emoji_test.txt"
 
         # Create content with 4-byte emojis
-        emoji_line = "" * 100 + "\n"  # Each emoji is 4 bytes
+        emoji_line = "\U0001f600" * 100 + "\n"  # Each emoji is 4 bytes
         content = emoji_line * 1000  # Repeat to make substantial file
         test_file.write_text(content, encoding='utf-8')
 
@@ -552,8 +553,8 @@ class TestUTF8Boundary:
         content = (
             "ASCII "           # 1-byte chars
             "cafe\u0301 "       # 2-byte combining char (accent)
-            ""         # 3-byte CJK
-            " "      # 4-byte emojis
+            "中"               # 3-byte CJK
+            "\U0001f600 "      # 4-byte emoji
         ) * 1000
 
         test_file.write_text(content, encoding='utf-8')

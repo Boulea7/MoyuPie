@@ -8,18 +8,12 @@ v1.7.0: Initial test suite
 import pytest
 import json
 import os
-from pathlib import Path
 from datetime import datetime
 
-# Import module under test
-import sys
-sys.path.insert(0, str(Path(__file__).parent.parent.parent / "moyupie" / "config_app"))
-
-from core.config_manager import (
+from moyupie.config_app.core.config_manager import (
     MoyuPieConfig,
     MoyuPieProgress,
     ContentSource,
-    get_config_dir,
     ensure_config_dir,
     read_config,
     write_config,
@@ -114,6 +108,8 @@ class TestConfigFileOperations:
         # Write
         result = write_config(config)
         assert result is True
+
+        assert (mock_config_dir / "config.txt").is_file()
 
         # Read
         loaded = read_config()
