@@ -206,7 +206,8 @@ class MockSlidingWindowReader:
         window_start = max(0, offset - MAX_WINDOW_SIZE // 4)  # Some look-back
         window_size = min(MAX_WINDOW_SIZE, self.file_size - window_start)
 
-        with open(self.file_path, 'rb') as f:
+        # The window already buffers reads. Python 3.14 adds a 128 KiB buffer by default.
+        with open(self.file_path, 'rb', buffering=0) as f:
             f.seek(window_start)
             self._window_buffer = f.read(window_size)
             self._window_start = window_start
@@ -369,8 +370,8 @@ class TestMemoryUsage:
 
         current, peak = tracker.stop()
 
-        # Assert memory constraint for single operation
-        # Note: This measures the delta, window buffer is ~64KB max
+        assert len(chunk) == MAX_CHUNK_SIZE
+        assert len(reader._window_buffer) == MAX_WINDOW_SIZE
         assert peak < 100 * 1024, (
             f"Single read memory too high: {format_bytes(peak)} (target: <100KB)"
         )
@@ -567,8 +568,8 @@ class TestUTF8Boundary:
             offset = (file_size * i) // 20
             try:
                 text = reader.read_utf8_safe(offset, max_chars=100)
-                # Basic sanity check - should get some text
-                assert isinstance(text, str), f"Expected str at offset {offset}"
+                # Each of the 20 samples starts on a repeat boundary (1000 / 20).
+                assert text == content[:100], f"Unexpected text at offset {offset}"
             except UnicodeDecodeError as e:
                 pytest.fail(f"UTF-8 decode error at offset {offset}: {e}")
 
