@@ -52,7 +52,7 @@ class TestDataGenerator:
         ])
 
         # 4-byte emoji characters for edge case testing
-        emoji_chars = "".join(["", "", "", "", ""])
+        emoji_chars = "\U0001f600" * 5
 
         # Build content pattern
         pattern = f"{cjk_chars}\n{emoji_chars}\n"
@@ -93,7 +93,7 @@ class TestDataGenerator:
     def generate_cjk_only_file(path: Path, size_bytes: int) -> None:
         """Generate a test file with only CJK characters (3 bytes each)"""
         # Single CJK character repeated
-        cjk_char = ""  # 3 bytes in UTF-8
+        cjk_char = "中"  # 3 bytes in UTF-8
         cjk_bytes = cjk_char.encode('utf-8')
 
         with open(path, 'wb') as f:
@@ -206,7 +206,8 @@ class MockSlidingWindowReader:
         window_start = max(0, offset - MAX_WINDOW_SIZE // 4)  # Some look-back
         window_size = min(MAX_WINDOW_SIZE, self.file_size - window_start)
 
-        with open(self.file_path, 'rb') as f:
+        # The window already buffers reads. Python 3.14 adds a 128 KiB buffer by default.
+        with open(self.file_path, 'rb', buffering=0) as f:
             f.seek(window_start)
             self._window_buffer = f.read(window_size)
             self._window_start = window_start
@@ -369,8 +370,8 @@ class TestMemoryUsage:
 
         current, peak = tracker.stop()
 
-        # Assert memory constraint for single operation
-        # Note: This measures the delta, window buffer is ~64KB max
+        assert len(chunk) == MAX_CHUNK_SIZE
+        assert len(reader._window_buffer) == MAX_WINDOW_SIZE
         assert peak < 100 * 1024, (
             f"Single read memory too high: {format_bytes(peak)} (target: <100KB)"
         )
@@ -473,6 +474,7 @@ class TestUTF8Boundary:
         test_file = tmp_path / "cjk_test.txt"
         file_size = 1024 * 100  # 100KB
         TestDataGenerator.generate_cjk_only_file(test_file, file_size)
+        assert test_file.stat().st_size == file_size
 
         reader = MockSlidingWindowReader(test_file)
 
@@ -519,7 +521,7 @@ class TestUTF8Boundary:
         test_file = tmp_path / "emoji_test.txt"
 
         # Create content with 4-byte emojis
-        emoji_line = "" * 100 + "\n"  # Each emoji is 4 bytes
+        emoji_line = "\U0001f600" * 100 + "\n"  # Each emoji is 4 bytes
         content = emoji_line * 1000  # Repeat to make substantial file
         test_file.write_text(content, encoding='utf-8')
 
@@ -552,8 +554,8 @@ class TestUTF8Boundary:
         content = (
             "ASCII "           # 1-byte chars
             "cafe\u0301 "       # 2-byte combining char (accent)
-            ""         # 3-byte CJK
-            " "      # 4-byte emojis
+            "中"               # 3-byte CJK
+            "\U0001f600 "      # 4-byte emoji
         ) * 1000
 
         test_file.write_text(content, encoding='utf-8')
@@ -566,8 +568,8 @@ class TestUTF8Boundary:
             offset = (file_size * i) // 20
             try:
                 text = reader.read_utf8_safe(offset, max_chars=100)
-                # Basic sanity check - should get some text
-                assert isinstance(text, str), f"Expected str at offset {offset}"
+                # Each of the 20 samples starts on a repeat boundary (1000 / 20).
+                assert text == content[:100], f"Unexpected text at offset {offset}"
             except UnicodeDecodeError as e:
                 pytest.fail(f"UTF-8 decode error at offset {offset}: {e}")
 

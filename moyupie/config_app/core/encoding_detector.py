@@ -111,6 +111,8 @@ def detect_encoding(file_path: str, sample_size: int = 65536) -> Optional[str]:
 
                 # Map common aliases
                 encoding_map = {
+                    'utf_8': 'utf-8',
+                    'utf8': 'utf-8',
                     'gb2312': 'gbk',  # GBK is superset of GB2312
                     'ascii': 'utf-8',  # ASCII is subset of UTF-8
                 }

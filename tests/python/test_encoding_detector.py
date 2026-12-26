@@ -80,8 +80,7 @@ class TestDetectEncoding:
 
         encoding = detect_encoding(str(file_path))
 
-        # UTF-8 or ascii (pure ASCII is subset of UTF-8)
-        assert encoding in ('utf-8', 'utf_8', 'ascii')
+        assert encoding == 'utf-8'
 
     def test_detect_utf8_bom_file(self, temp_dir):
         """Test detection of UTF-8 with BOM file"""

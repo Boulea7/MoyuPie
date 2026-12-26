@@ -55,7 +55,7 @@ def mock_rime_dir(temp_dir, monkeypatch):
         return rime_dir
 
     monkeypatch.setattr(
-        "moyupie.config_app.core.dropbox_handler.get_rime_user_dir",
+        "moyupie.config_app.core.config_manager.get_rime_user_dir",
         mock_get_rime_user_dir
     )
 
